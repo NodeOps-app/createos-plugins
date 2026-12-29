@@ -55,7 +55,7 @@ it("sends a repository as it is, runs there and brings the commits back", async 
   writeFileSync(join(w.repo, ".env"), "SECRET=1\n");
   w.sh("echo two > a && echo new > b && mkdir ignored && echo kept > ignored/one");
   const { value } = await w.agent(`
-const { machine, status } = await t[p + "create"]({ name: "My tests!" });
+const { machine, status } = await t[p + "create"]({ name: "My tests, all of them!" });
 let outside; try { await t[p + "send"]({ machine, files: ["/etc/hosts"] }); } catch (e) { outside = String(e.message ?? e); }
 const { folder } = await t[p + "send"]({ machine, files: [".env", ${JSON.stringify(join(w.repo, "ignored/one"))}] });
 const run = (command) => t[p + "run"]({ machine, folder, command });

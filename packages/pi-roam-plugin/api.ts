@@ -176,6 +176,7 @@ export async function createSandbox(
       shape: `s-${vcpu}vcpu-${memory}gb`,
       rootfs: input.image ?? DEFAULT_IMAGE,
       labels: { [PI_LABEL]: "1", [THING_LABEL]: thing },
+      // Never pauses by itself: CreateOS does that only when asked to (`auto_pause_after_seconds`).
       ...(input.hours === undefined ? {} : { timeout_minutes: input.hours * 60 }),
     });
   } catch (error) {
@@ -190,13 +191,13 @@ export async function createSandbox(
   }
 }
 
-/** A name as CreateOS takes it (a DNS label, one per account): `name` with a piece of the thing's id. */
+/** A name as CreateOS takes it (at most 22 of a-z, 0-9 and -, one per account): `name` with a piece of the thing's id. */
 export function hostName(name: string, thing: string): string {
   const plain = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 40)
+    .slice(0, 13)
     .replace(/-+$/, "");
   return `${plain || "pi"}-${createHash("sha256").update(thing).digest("hex").slice(0, 8)}`;
 }

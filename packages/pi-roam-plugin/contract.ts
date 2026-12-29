@@ -98,7 +98,10 @@ export const AccountStatus = union([
 ]);
 export type AccountStatus = Static<typeof AccountStatus>;
 
-/** What `create` takes: a make's input, with a name and with defaults an agent may leave out. */
+/**
+ * What `create` takes: a make's input, with a name and with defaults an agent may leave out. No `hours`: agents guess too
+ * few, and the sandbox is gone in the middle of the work.
+ */
 export const CreateArgs = obj({
   name: opt(described(str({ min: 1, max: 40 }), "What it is for, in a word or two.")),
   size: opt(
@@ -113,7 +116,6 @@ export const CreateArgs = obj({
       `${DEFAULT_IMAGE} by default (Ubuntu with git, Node, Bun, Python, Go, Rust, Docker); desktop:1 has a desktop and Chrome; or a template of the account.`,
     ),
   ),
-  hours: opt(described(int({ min: 1, max: 24 }), "It deletes itself after these; 24 by default.")),
 });
 
 /** A sandbox as the agents' `create` and `list` answer it. */

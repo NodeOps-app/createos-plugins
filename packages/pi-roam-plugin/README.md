@@ -54,6 +54,7 @@ installed there. Another Pi needs its own install.
 - **Your git hooks don't run there.** They run here, on your own commits.
 - **Nothing is on the web by default.** Agents are told to open a port only when you want to see the app. It is a
   public forward: anyone with the address gets in, to every port of that sandbox, until its last forward is closed.
+- **It never sleeps by itself**, however quiet it is: only `pause` pauses it.
 - **A pause cuts off what runs there.** The next use starts the sandbox again. Its memory and storage are billed
   meanwhile.
 - The image needs `bash`; `socat` is installed when it is missing. Git submodules and LFS files are not sent.

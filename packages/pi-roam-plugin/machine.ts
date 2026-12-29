@@ -127,14 +127,14 @@ export function serveKinds(host: FacetHost<PiRoamPrincipal>): void {
         status: () => keeper.status,
         create: async ({ request, args }, ctx) => {
           const session = sessionOf(ctx);
-          const { name = "sandbox", size = DEFAULT_SIZE, image, hours = 24 } = args;
+          const { name = "sandbox", size = DEFAULT_SIZE, image } = args;
           const { thing } = await makeThing(
             await ctx.get(Things, {}),
             SandboxMachine,
             {
               workspace: session,
               name,
-              input: { name, size, hours, ...(image === undefined ? {} : { image }) },
+              input: { name, size, hours: 24, ...(image === undefined ? {} : { image }) },
               by: { kind: "agent", session },
               key: `${session} ${request}`,
             },

@@ -67,6 +67,7 @@ export async function fakeCreateOS(): Promise<Fake> {
           labels: Box["labels"];
           timeout_minutes?: number;
         };
+        if (name.length > 22) return answer(400, `too long: ${name.length} characters (max 22)`);
         const box: Box = {
           id: `sb-${boxes.size + 1}`,
           name,
