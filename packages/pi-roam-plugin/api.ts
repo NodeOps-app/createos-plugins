@@ -68,6 +68,7 @@ async function call<T>(
     },
     ...(body === undefined ? {} : { body: raw ? new Uint8Array(body) : JSON.stringify(body) }),
     signal,
+    redirect: "error", // it would take the credential along
   });
   const text = await response.text();
   const answer = parsed(text);
@@ -120,8 +121,10 @@ const OVER: ReadonlySet<string> = new Set(["destroyed", "destroying", "failed"])
 /** The account's sandboxes made by a Pi that still exist, by the thing each is for. */
 export async function sandboxesOf(auth: Auth): Promise<ReadonlyMap<string, Remote>> {
   const live = await labelled(auth, { [PI_LABEL]: "1" });
-  return new Map(live.map((one) => [one.labels?.[THING_LABEL] ?? one.id, one]));
+  return new Map(live.map((one) => [thingOf(one), one]));
 }
+
+const thingOf = (one: Remote) => one.labels?.[THING_LABEL] ?? one.id;
 
 /** The account's sandboxes with `wanted` as labels that still exist. */
 async function labelled(auth: Auth, wanted: Record<string, string>): Promise<readonly Remote[]> {
@@ -155,9 +158,10 @@ export async function createSandbox(
   const check = counting.then(async () => {
     // Those starting before the list was asked for count too: one may be done, and missing in it, by the time it comes.
     const before = [...starting];
-    const live = await sandboxesOf(auth);
-    if (live.has(thing)) return live.get(thing);
-    if (new Set([...live.keys(), ...before]).size >= MAX_SANDBOXES)
+    const live = await labelled(auth, { [PI_LABEL]: "1" });
+    const things = new Set(live.map(thingOf));
+    if (things.has(thing)) return live.find((one) => thingOf(one) === thing);
+    if (live.length + before.filter((one) => !things.has(one)).length >= MAX_SANDBOXES)
       throw sandboxError(messages.message("full", String(MAX_SANDBOXES)), "");
     starting.add(thing);
     return undefined;

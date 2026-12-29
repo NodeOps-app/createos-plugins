@@ -61,32 +61,36 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
         kept.release();
       }
     };
-    // One change at a time: closing the last forward closes the whole sandbox to the web, one being opened included.
-    let tail: Promise<unknown> = Promise.resolve();
-    /** Changes the forwards of `id` to what `fn` answers, once it did its part at CreateOS. */
-    const change = (
-      id: MachineId,
-      fn: (now: readonly Forward[], auth: Auth, sandbox: string) => Promise<Forward[]>,
-    ): Promise<void> => {
-      const run = tail.then(async () => {
+    // One change of a machine at a time: closing its last forward closes the whole sandbox to the web, one being opened
+    // included.
+    const tails = new Map<MachineId, Promise<unknown>>();
+    type Change = {
+      now: () => Forward[];
+      set: (forwards: Forward[]) => Promise<unknown>;
+      auth: Auth;
+      sandbox: string;
+    };
+    const change = <T>(id: MachineId, fn: (change: Change) => Promise<T>): Promise<T> => {
+      const run = (tails.get(id) ?? Promise.resolve()).then(async () => {
         const ctx = await live.promise;
         const facts = await ctx.get(SandboxFacts, { machine: id as string as SandboxMachineId });
         const kept = await keptOf(id);
         try {
-          const auth = await keeper.auth({}, ctx);
-          const forwards = await fn(kept.all.value.forwards, auth, facts.sandbox.value.id);
-          await kept.set({ forwards }, ctx);
-        } catch (error) {
-          // It may be open to the web with nothing here that says so.
-          if (kept.all.value.forwards.length === 0)
-            await closeToWeb(await keeper.auth({}, ctx), facts.sandbox.value.id).catch(() => {});
-          throw error;
+          return await fn({
+            now: () => [...kept.all.value.forwards],
+            set: (forwards) => kept.set({ forwards }, ctx),
+            auth: await keeper.auth({}, ctx),
+            sandbox: facts.sandbox.value.id,
+          });
         } finally {
           facts.release();
           kept.release();
         }
       });
-      tail = run.catch(() => undefined);
+      const tail: Promise<unknown> = run
+        .catch(() => undefined)
+        .then(() => tails.get(id) === tail && tails.delete(id));
+      tails.set(id, tail);
       return run;
     };
     const publicOnly = () =>
@@ -110,16 +114,25 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
       read,
       open: async (machine, { port, name = "", public: open, opened }) => {
         if (open !== true) throw publicOnly();
-        let forward!: Forward;
-        await change(machine, async (now, auth, sandbox) => {
-          const url = await openToWeb(auth, sandbox, port);
-          const id = `p${port}` as ForwardId;
-          forward = { forward: id, port, name, public: true, opened, url, publicUrl: url };
-          return [...now.filter((one) => one.port !== port), forward].sort(
-            (a, b) => a.port - b.port,
-          );
+        return change(machine, async ({ now, set, auth, sandbox }) => {
+          const before = now();
+          const listed = async (url: string | null): Promise<Forward> => {
+            const id = `p${port}` as ForwardId;
+            const one = { forward: id, port, name, public: true, opened, url, publicUrl: url };
+            const others = before.filter((other) => other.port !== port);
+            await set([...others, one].sort((a, b) => a.port - b.port));
+            return one;
+          };
+          // Listed before it is open, and until it is closed: nothing is on the web that Pi doesn't show.
+          await listed(null);
+          try {
+            return await listed(await openToWeb(auth, sandbox, port));
+          } catch (error) {
+            if (before.length === 0) await closeToWeb(auth, sandbox);
+            await set(before);
+            throw error;
+          }
         });
-        return forward;
       },
       setPublic: async (machine, request) => {
         const now = (await read(machine)).forwards.find((one) => one.forward === request.forward);
@@ -127,10 +140,10 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
         return now;
       },
       close: (machine, forward) =>
-        change(machine, async (now, auth, sandbox) => {
-          const rest = now.filter((one) => one.forward !== forward);
+        change(machine, async ({ now, set, auth, sandbox }) => {
+          const rest = now().filter((one) => one.forward !== forward);
           if (rest.length === 0) await closeToWeb(auth, sandbox);
-          return rest;
+          await set(rest);
         }),
     };
     self.contribute(ForwardCarriers, [carrier]);

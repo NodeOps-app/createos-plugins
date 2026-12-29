@@ -221,21 +221,23 @@ export function serveAccount(host: FacetHost<PiRoamPrincipal>): void {
         }
         if (credential.kind !== "oauth") throw sandboxError(messages.message("connectFailed"), "");
         await check({ header: "X-Access-Token", token: credential.accessToken });
-        await keep(credential, ctx);
+        await inLine(() => keep(credential, ctx)); // never while the one before it is being renewed
         return null;
       },
       keepToken: async ({ token }, ctx) => {
         const trimmed = token.trim();
         await check({ header: "X-Api-Key", token: trimmed });
-        await keep({ kind: "token", token: trimmed }, ctx);
+        await inLine(() => keep({ kind: "token", token: trimmed }, ctx));
         return null;
       },
       signOut: async (_args, ctx) => {
-        const previous = await self.tx(async (tx) => {
-          const row = await tx.get(rows, { slot: PI_SLOT });
-          if (row !== undefined) tx.delete(rows, { slot: PI_SLOT });
-          return row;
-        }, ctx);
+        const previous = await inLine(() =>
+          self.tx(async (tx) => {
+            const row = await tx.get(rows, { slot: PI_SLOT });
+            if (row !== undefined) tx.delete(rows, { slot: PI_SLOT });
+            return row;
+          }, ctx),
+        );
         if (previous !== undefined)
           await secrets
             .remove({ thing: previous.thing as ThingId, token: previous.token }, ctx)
@@ -301,6 +303,7 @@ export async function refresh(
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body,
     signal: AbortSignal.timeout(30_000),
+    redirect: "error",
   });
   if (!response.ok) {
     await response.body?.cancel();

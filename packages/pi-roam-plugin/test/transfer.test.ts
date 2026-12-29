@@ -154,3 +154,55 @@ it("never moves a branch it made before", async () => {
   assert.equal((await brought()).branch, branch);
   assert.equal(mine.sh(`git log -1 --format=%s ${branch}`), "fix");
 });
+
+it("runs no hook that came from the sandbox", async () => {
+  mine.sh(
+    "mkdir hooks; echo > hooks/x; git add .; git commit -qm hooks; git config core.hooksPath hooks",
+  );
+  await sent();
+  box.sh(
+    "printf '#!/bin/sh\\ntouch ran\\n' > hooks/post-merge; chmod +x hooks/post-merge; git add .; git commit -qm bad",
+  );
+  assert.equal((await brought()).branch, null);
+  assert.ok(!existsSync(join(mine.home, "shop/ran")));
+});
+
+it("refuses to replace an ignored file there that is a tracked one here now", async () => {
+  await sent();
+  box.sh("echo precious > .env");
+  mine.sh("echo tracked > .env; git add -f .env; git commit -qm tracked");
+  await assert.rejects(sent(), /\.env/);
+  assert.equal(box.sh("cat .env"), "precious");
+});
+
+it("refuses a folder there with only staged files, and one inside another repository", async () => {
+  const inHome = (command: string) => execFileSync("bash", ["-ec", command], { cwd: box.home });
+  inHome("git init -q staged; cd staged; echo precious > n; git add n; rm n");
+  await assert.rejects(sent([], "staged"), /has files of its own/);
+  inHome(
+    "git init -q outer; cd outer; git config user.name T; git config user.email t@example.com; git commit -q --allow-empty -m x; mkdir in; echo precious > in/n",
+  );
+  await assert.rejects(sent([], "outer/in"), /has files of its own/);
+});
+
+it("goes on after a send that was cut off once the files were there", async () => {
+  await sent();
+  mine.sh("echo two > a; git commit -qam two; echo three > a");
+  // The next steps of that send fail, as they would without a connection.
+  box.sh("mkdir -p .git/refs/pi/work.lock");
+  await assert.rejects(sent());
+  box.sh("rmdir .git/refs/pi/work.lock");
+  assert.equal(box.sh("cat a"), "three");
+  await sent();
+  assert.equal(box.sh("git log -1 --format=%s; git status --short"), "two\n M a");
+  assert.equal(box.sh("git for-each-ref 'refs/pi/new*'"), "");
+});
+
+it("sends a branch again that was amended here while another was sent", async () => {
+  await sent();
+  mine.sh("git checkout -q -b feature; echo f > a; git commit -qam feature");
+  await sent();
+  mine.sh("git checkout -q main; echo amended > a; git commit -q --amend -am amended");
+  await sent();
+  assert.equal(box.sh("git log --format=%s"), "amended");
+});
