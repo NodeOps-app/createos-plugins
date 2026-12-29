@@ -11,6 +11,7 @@ import {
   type FacetHost,
   lit,
   method,
+  num,
   obj,
   type PiRoamPrincipal,
   type Reference,
@@ -46,6 +47,8 @@ export const SandboxChannels = sandboxesPlugin.local("channels", {
     target: method(obj({ machine: SandboxMachineId, holder: Holder }), SandboxTarget),
     /** Forgets machine `machine` (it is gone): its tickets revoked, its channels closed. */
     forget: method(obj({ machine: SandboxMachineId })),
+    /** When an agent last asked for machine `machine` (0: not in this server's life): each command and file does. */
+    asked: method(obj({ machine: SandboxMachineId }), num()),
     /** Closes machine `machine`'s channels; its tickets stay. */
     close: method(obj({ machine: SandboxMachineId })),
   },
@@ -76,6 +79,7 @@ export function serveChannels(host: FacetHost<PiRoamPrincipal>): void {
     // The object's own context while it is live: what channels open and agents' Work is followed under.
     const live = Promise.withResolvers<Ctx<PiRoamPrincipal>>();
     const tickets = new Map<string, Ticket>();
+    const asked = new Map<SandboxMachineId, number>();
     // Each agent ticket's follow of its Work, ended when the ticket goes.
     const stops = new Map<string, AbortController>();
     const open: OpenChannel<Ticket> = async (ticket, token, events, signal) => {
@@ -134,6 +138,7 @@ export function serveChannels(host: FacetHost<PiRoamPrincipal>): void {
     });
     return {
       target: async ({ machine, holder }) => {
+        if (holder.kind === "agent") asked.set(machine, Date.now());
         const key =
           holder.kind === "server"
             ? `${machine} server`
@@ -160,12 +165,14 @@ export function serveChannels(host: FacetHost<PiRoamPrincipal>): void {
         }
         return relay.value.issue(ticket);
       },
+      asked: async ({ machine }) => asked.get(machine) ?? 0,
       close: async ({ machine }) => {
         for (const [key, ticket] of tickets) if (ticket.machine === machine) relay.value.close(key);
         return null;
       },
       forget: async ({ machine }) => {
         relay.value.revokeMachine(machine);
+        asked.delete(machine);
         for (const [key, ticket] of tickets) {
           if (ticket.machine !== machine) continue;
           tickets.delete(key);

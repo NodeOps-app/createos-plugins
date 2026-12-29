@@ -1,5 +1,5 @@
 // Removes the sandboxes agents left behind, so they don't use up the account's limit until their 24 hours are over. One
-// goes when no command ran in it for an hour, it has no public address, and every git repository in it is saved: all of
+// goes when nothing ran in it for an hour, it has no public address, and every git repository in it is saved: all of
 // it committed and brought back, or as it was sent. Anything else stays. Nothing is kept here: the sandbox itself notes
 // when it was last used, so a restart of Pi changes nothing.
 
@@ -14,7 +14,8 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { agentsRunning, bash } from "./api.ts";
-import { SandboxMachine } from "./contract.ts";
+import { SandboxChannels } from "./channels.ts";
+import { SandboxMachine, type SandboxMachineId } from "./contract.ts";
 import { type Auth, Keeper } from "./own.ts";
 import { sandboxesPlugin } from "./plugin.ts";
 import { UNSAVED } from "./transfer.ts";
@@ -24,21 +25,31 @@ const IDLE_SECONDS = 60 * 60;
 
 /**
  * bash: `unused` when it is, else why not. The kernel counts every process ever started: a sandbox where the number stands
- * still, but for this look, isn't used. A long quiet command is a child of its pi-env.
+ * still, but for this look, isn't used. A long quiet command is a child of its pi-env; one that was left running on its
+ * own shows in the load, a container in its shim. Time is the machine's own, which no clock correction moves.
  */
 const LOOK = (idle: number) => `${UNSAVED}
-at=/opt/pi-roam/used; last=0; n=0
+at=/opt/pi-roam/used; used=0; last=0; n=0
 count() { local key value; while read -r key value; do if [ "$key" = processes ]; then n=$value; fi; done </proc/stat; }
-count; trap 'count; echo "$n" >$at.count' EXIT; [ ! -r $at.count ] || read -r last <$at.count
-if [ "$n" -gt $((last + 1)) ]; then echo >$at; fi
-for one in $(pgrep -f 'pi-env-[0-9a-f]+ serve'); do if pgrep -P "$one" >/dev/null; then echo >$at; fi; done
-[ $(($(date +%s) - $(stat -c %Y $at))) -ge ${idle} ] || { echo "in use"; exit; }
+count; trap 'count; echo "$used $n" >$at' EXIT; mkdir -p /opt/pi-roam
+[ ! -r $at ] || read -r used last <$at
+read -r now _ </proc/uptime; now=\${now%.*}; read -r _ _ load _ </proc/loadavg
+busy() { [ "$n" -gt $((last + 1)) ] || [ "$used" -gt "$now" ] || pgrep -f '[c]ontainerd-shim' >/dev/null || case $load in 0.[0-2]*) false ;; esac; }
+if busy; then used=$now; fi
+for one in $(pgrep -f 'pi-env-[0-9a-f]+ serve'); do if pgrep -P "$one" >/dev/null; then used=$now; fi; done
+[ $((now - used)) -ge ${idle} ] || { echo "in use"; exit; }
+keep() { echo "unsaved work in $1"; exit; }
 # Not in the hidden folders of the home: tools keep repositories of their own there.
+found=$(mktemp); find / -xdev \\( -name node_modules -o -path /proc -o -path /sys -o -path /var/lib -o -path '/root/.*' \\) -prune -o -name '*.git' -print0 >"$found"
 while IFS= read -r -d '' one; do
-  cd "$(dirname "$one")"
-  if unsaved || [ -n "$(git rev-list -n 1 HEAD --branches --not --remotes --tags --glob='refs/pi/have/*')" ] || [ -n "$(git stash list)" ]; then
-    echo "unsaved work in $PWD"; exit; fi
-done < <(find / -xdev \\( -name node_modules -o -path /proc -o -path /sys -o -path /usr -o -path /var -o -path '/root/.*' \\) -prune -o -name .git -print0)
+  # One without files of its own (x.git) can't be told.
+  [ "\${one##*/}" = .git ] && cd "\${one%/.git}/" || keep "$one"
+  if unsaved; then keep "$PWD"; fi
+  new=$(git rev-list -n 1 HEAD --branches --tags --not --remotes --glob='refs/pi/have/*') && stash=$(git stash list) && flags=$(git ls-files -v) || keep "$PWD"
+  # Files git was told not to look at.
+  hidden=$(grep -c '^[a-zS]' <<<"$flags")
+  [ -z "$new$stash" ] && [ "$hidden" = 0 ] || keep "$PWD"
+done <"$found"; rm -f "$found"
 echo unused`;
 
 /** Whether sandbox `id` may go; anything unclear keeps it. */
@@ -54,11 +65,17 @@ export async function sweep(ctx: Ctx<PiRoamPrincipal>): Promise<readonly string[
   if (!keeper.signedIn.value) return [];
   const auth = await keeper.auth({}, ctx);
   const things = await ctx.get(Things, {});
+  const channels = await ctx.get(SandboxChannels, {});
   const gone = await Promise.all(
     [...(await agentsRunning(auth))].map(async ([thing, { id }]) => {
       // Another Pi of the account looks after its own.
       if ((await things.kindOf({ thing: thing as ThingId }, ctx)) !== SandboxMachine.name) return;
+      const start = Date.now();
+      const asked = () => channels.asked({ machine: thing as SandboxMachineId }, ctx);
+      if ((await asked()) > start - IDLE_SECONDS * 1000) return;
       if ((await look(auth, id).catch(() => "unclear")) !== "unused") return;
+      // Somebody came meanwhile.
+      if ((await asked()) > start) return;
       await things.remove({ thing: thing as ThingId }, ctx);
       return thing;
     }),

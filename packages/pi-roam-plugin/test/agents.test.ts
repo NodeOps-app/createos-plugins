@@ -270,8 +270,14 @@ it("removes an agent's sandbox nobody uses, and no other", { skip: LIVE }, async
   box!.labels = { ...person, "pi-roam-agent": agent! };
   assert.deepEqual(await round(), [value]);
   await noneLeft();
-  fake!.look = "in use";
   await remove(session);
+  const used = await w.agent(`
+const { machine } = await t[p + "create"]({ size: "1x2" });
+return (await t[p + "send"]({ machine })).folder;`);
+  assert.deepEqual(await round(), [], "just used, whatever the look found");
+  fake!.look = "in use";
+  await remove(used.session);
+  await noneLeft();
 });
 
 it(
@@ -283,8 +289,10 @@ it(
     const { id } = await createSandbox(auth, thing, { name: "look", size: "2x4", hours: 1 });
     const run = (script: string) => bash(auth, id, script, AbortSignal.timeout(60_000));
     try {
-      await run("mkdir -p /opt/pi-roam");
       assert.equal(await look(auth, id, 5), "in use", "the first look");
+      // It still starts things of its own.
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await look(auth, id, 5);
       await new Promise((resolve) => setTimeout(resolve, 6000));
       assert.equal(await look(auth, id, 5), "unused");
       await run("true");
@@ -300,8 +308,23 @@ it(
       );
       await run("cd ~/r; git add a; git commit -qm a");
       assert.match(await look(auth, id, 0), /unsaved/, "a commit not brought");
+      await run(
+        "cd ~/r; git tag mine; git checkout -q --detach; git branch -D master main 2>/dev/null",
+      );
+      assert.match(await look(auth, id, 0), /unsaved/, "only a tag has it");
       await run("cd ~/r; git update-ref refs/pi/have/x HEAD");
       assert.equal(await look(auth, id, 0), "unused", "brought");
+      await run("cd ~/r; git update-index --assume-unchanged a; echo 2 > a");
+      assert.match(await look(auth, id, 0), /unsaved/, "a change git was told not to see");
+      await run(
+        "cd ~/r; git update-index --no-assume-unchanged a; echo 1 > a; echo broken > .git/index",
+      );
+      assert.notEqual(await look(auth, id, 0), "unused", "a broken repository");
+      await run("rm -rf ~/r ~/project; docker run -d alpine sleep 600 >/dev/null 2>&1");
+      await look(auth, id, 3);
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      assert.equal(await look(auth, id, 3), "in use", "a container");
+      await run("docker kill $(docker ps -q) >/dev/null");
       await run("(exec -a 'pi-env-0a serve' bash -c 'sleep 60; true') >/dev/null 2>&1 & sleep 1");
       await look(auth, id, 3);
       await new Promise((resolve) => setTimeout(resolve, 4000));

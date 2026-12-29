@@ -82,10 +82,10 @@ for one in here main home; do [ ! -f "$dir/$one" ] || echo $one; done`;
 /** bash: `unsaved`, whether a sandbox's copy has work that is neither in its last commit nor what was sent. */
 export const UNSAVED = `
 files() { # the files as they are, as a tree, the real index untouched
-  local index; index=$(mktemp); cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
-  GIT_INDEX_FILE=$index git add -A; GIT_INDEX_FILE=$index git write-tree; rm -f "$index"; }
-unsaved() { # what is staged counts too: the files may be back as they were
-  local tree staged known one; tree=$(files); staged=$(git write-tree); known=" "
+  local index code; index=$(mktemp); cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
+  GIT_INDEX_FILE=$index git add -A && GIT_INDEX_FILE=$index git write-tree; code=$?; rm -f "$index"; return $code; }
+unsaved() { # what is staged counts too: the files may be back as they were; and so does what can't be told
+  local tree staged known one; tree=$(files) || return 0; staged=$(git write-tree) || return 0; known=" "
   for one in HEAD refs/pi/work refs/pi/next; do known+="$(git rev-parse -q --verify "$one^{tree}" || true) "; done
   case $known in *" $tree "*) ;; *) return 0 ;; esac
   case "$known$tree " in *" $staged "*) return 1 ;; *) return 0 ;; esac; }
