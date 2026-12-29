@@ -165,6 +165,8 @@ async function page(auth: Auth, labels: Record<string, string>, more = "") {
 // shortcut: two Pis of one account making their last one in the same second may pass it by one; CreateOS's own limit for
 // the account still holds. Ask for one there per label once that matters.
 const starting = new Set<string>();
+/** The sandboxes being started again, which can be missing in every status asked for. */
+const waking = new Set<string>();
 let counting: Promise<unknown> = Promise.resolve();
 
 /** 30 GB: what CreateOS gives by itself (10) fills with a few Docker images; it takes steps of 10, up to 60. */
@@ -180,10 +182,13 @@ export async function createSandbox(
   const check = counting.then(async () => {
     // Those starting before the list was asked for count too: one may be done, and missing in it, by the time it comes.
     const before = [...starting];
+    const awaking = new Set(waking);
     const live = await madeByPi(auth);
     const things = new Set(live.map(thingOf));
     if (things.has(thing)) return live.find((one) => thingOf(one) === thing);
-    if (live.length + before.filter((one) => !things.has(one)).length >= MAX_SANDBOXES)
+    for (const one of live) awaking.delete(one.id);
+    const missing = before.filter((one) => !things.has(one)).length + awaking.size;
+    if (live.length + missing >= MAX_SANDBOXES)
       throw sandboxError(messages.message("full", String(MAX_SANDBOXES)), "");
     starting.add(thing);
     return undefined;
@@ -213,8 +218,10 @@ export async function createSandbox(
         // No host has room now, or the answer was lost: then the sandbox is this thing's all the same.
         await sleep(tries * 2000);
         const [made] = await madeFor(auth, thing);
-        if (made !== undefined) return await awake(auth, made.id, signal);
-        if (tries === 3) throw error;
+        // With time of its own: the create may have used up all of its.
+        if (made?.status === "running") return made;
+        if (made !== undefined) return await awake(auth, made.id, AbortSignal.timeout(240_000));
+        if (tries === 3 || signal.aborted) throw error;
       }
     }
   } finally {
@@ -273,6 +280,15 @@ export async function closeToWeb(auth: Auth, id: string): Promise<void> {
 
 /** Sandbox `id` once it runs: resumed when paused, waited for while it changes (a host's maintenance moves it too). */
 async function awake(auth: Auth, id: string, signal: AbortSignal): Promise<Remote> {
+  waking.add(id);
+  try {
+    return await woken(auth, id, signal);
+  } finally {
+    waking.delete(id);
+  }
+}
+
+async function woken(auth: Auth, id: string, signal: AbortSignal): Promise<Remote> {
   let why = "";
   let failed = 0;
   const start = Date.now();
@@ -303,7 +319,11 @@ function daemonFile() {
     const file = piEnvDaemons().for({ platform: "linux", arch: "x64" });
     if (file === undefined) throw new Error("this Pi Roam has no pi-env for linux-x64");
     const bytes = new Uint8Array(await readFile(file));
-    const own = await readFile(join(file, "../../../package.json"), "utf8").catch(() => "{}");
+    // A build of somebody's own is on no registry.
+    const own =
+      process.env.PI_ROAM_PI_ENV_DAEMONS === undefined
+        ? await readFile(join(file, "../../../package.json"), "utf8").catch(() => "{}")
+        : "{}";
     return {
       bytes,
       version: String((JSON.parse(own) as { version?: string }).version ?? ""),
@@ -345,7 +365,7 @@ for i in $(seq 50); do ${up} && exit 0; sleep 0.1; done; echo "pi-env does not l
     const fetched = await bash(
       auth,
       id,
-      `mkdir -p /opt/pi-roam; set -o pipefail
+      `mkdir -p /opt/pi-roam; [ -n "${version}" ] || exit 1; set -o pipefail
 curl -fsSL -m 20 https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-${version}.tgz | tar -xzO package/bin/pi-env-linux-x64/pi-env >${part} &&
   chmod 755 ${part} && [[ "$(${part} --version)" = "pi-env ${version}"* ]]`,
       signal,

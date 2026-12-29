@@ -161,7 +161,7 @@ it("runs no hook that came from the sandbox", async () => {
   );
   await sent();
   box.sh(
-    "printf '#!/bin/sh\\ntouch ran\\n' > hooks/post-merge; chmod +x hooks/post-merge; git add .; git commit -qm bad",
+    "printf '#!/bin/sh\\ntouch ran\\n' > hooks/post-merge; cp hooks/post-merge hooks/reference-transaction; chmod +x hooks/*; git -c core.hooksPath=/dev/null add .; git commit -qm bad",
   );
   assert.equal((await brought()).branch, null);
   assert.ok(!existsSync(join(mine.home, "shop/ran")));

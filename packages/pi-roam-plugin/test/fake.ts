@@ -31,6 +31,8 @@ export type Fake = {
   look: string;
   /** Creates to refuse, as when no host has room. */
   noRoom: number;
+  /** Told of each list of a status, once it was read. */
+  onList: (status: string) => void;
   /** Closes every connection to a sandbox. */
   cut(): void;
   /** Whose key it is from now on. */
@@ -102,6 +104,7 @@ export async function fakeCreateOS(): Promise<Fake> {
         );
         // Slower than a create, and as it was when asked for: a count can miss one made meanwhile.
         const now = data.map(view);
+        fake.onList(url.searchParams.get("status") ?? "");
         return setTimeout(() => answer(200, { data: now }), 100);
       }
       const [, , id = "", action = ""] = path.split("/");
@@ -154,6 +157,7 @@ export async function fakeCreateOS(): Promise<Fake> {
     addresses: true,
     noRoom: 0,
     look: "in use",
+    onList: () => {},
     cut: () => {
       for (const stream of streams) stream.destroy();
     },

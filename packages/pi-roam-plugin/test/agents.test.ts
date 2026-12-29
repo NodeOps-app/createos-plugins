@@ -7,7 +7,14 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, it } from "node:test";
 import { type SessionId, Workspace, type WorkspaceId, withTicks } from "@earendil-works/pi-roam/v1";
-import { bash, createSandbox, destroySandbox, localKey, sandboxesOf } from "../api.ts";
+import {
+  bash,
+  createSandbox,
+  destroySandbox,
+  localKey,
+  openSandboxChannel,
+  sandboxesOf,
+} from "../api.ts";
 import { look, sweep } from "../sweep.ts";
 import { MAX_SANDBOXES } from "../contract.ts";
 import { type Fake, fakeCreateOS, KEY } from "./fake.ts";
@@ -365,6 +372,36 @@ return { made: all.filter((one) => one.status === "fulfilled").length, why: Stri
   assert.equal(made, free);
   assert.match(why, new RegExp(`All ${MAX_SANDBOXES} sandboxes are in use`));
   assert.equal(fake!.live().length, MAX_SANDBOXES);
+});
+
+it("counts a sandbox that wakes while the others are counted", { skip: LIVE }, async () => {
+  const other = await fakeCreateOS();
+  process.env.CREATEOS_SANDBOX_URL = other.url;
+  const auth = { header: "X-Api-Key", token: KEY } as const;
+  try {
+    await Promise.all(
+      Array.from({ length: MAX_SANDBOXES }, (_, i) =>
+        createSandbox(auth, `one-${i}`, { name: "x", size: "1x2" }),
+      ),
+    );
+    const [box] = other.live();
+    box!.status = "resuming";
+    // As it goes when it is used: it runs again between the two lists that could show it.
+    const waking = openSandboxChannel(
+      auth,
+      box!.id,
+      "aa",
+      { data() {}, log() {}, end() {} },
+      AbortSignal.timeout(10_000),
+    ).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    other.onList = (status) => status === "running" && (box!.status = "running");
+    await assert.rejects(createSandbox(auth, "more", { name: "x", size: "1x2" }), /are in use/);
+    await waking;
+  } finally {
+    process.env.CREATEOS_SANDBOX_URL = fake!.url;
+    other.close();
+  }
 });
 
 it("leaves the credential nowhere in Pi's data", async () => {

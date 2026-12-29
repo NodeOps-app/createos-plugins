@@ -81,8 +81,8 @@ for one in here main home; do [ ! -f "$dir/$one" ] || echo $one; done`;
 
 /** bash: `unsaved`, whether a sandbox's copy has work that is neither in its last commit nor what was sent. */
 export const UNSAVED = `
-files() { # the files as they are, as a tree, the real index untouched
-  local index code; index=$(mktemp); cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
+files() { # the files as they are, as a tree, the real index untouched; -p: git tells by its time what to look at again
+  local index code; index=$(mktemp); cp -p "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
   GIT_INDEX_FILE=$index git add -A && GIT_INDEX_FILE=$index git write-tree; code=$?; rm -f "$index"; return $code; }
 unsaved() { # what is staged counts too: the files may be back as they were; and so does what can't be told
   local tree staged known one; tree=$(files) || return 0; staged=$(git write-tree) || return 0; known=" "
@@ -186,16 +186,17 @@ git update-ref refs/pi/out "$head"; dir=$(mktemp -d); git bundle create -q "$dir
 echo "$dir/code"; echo "$head"`;
 
 const ACCEPT = `
-cd "$1"; ref=refs/pi-sandbox/in-$$-$RANDOM; trap 'rm -rf "$(dirname "$2")"; git update-ref -d "$ref"' EXIT
+# No hook runs, in none of these steps: a tracked one may have come with these commits.
+git() { command git -c core.hooksPath=/dev/null "$@"; }
+bundle=$2; name=$3; head=$4; cd "$1"; ref=refs/pi-sandbox/in-$$-$RANDOM; trap 'rm -rf "$(dirname "$bundle")"; git update-ref -d "$ref"' EXIT
 # A ref of its own: others may be brought at the same moment, and FETCH_HEAD is one for all.
-git fetch -q --no-tags --no-write-fetch-head "$2" "refs/pi/out:$ref"; new=$(git rev-parse --verify "$ref")
-[ "$new" = "$4" ] || { echo "the sandbox sent another commit than it named: bring again" >&2; exit 1; }
+git fetch -q --no-tags --no-write-fetch-head "$bundle" "refs/pi/out:$ref"; new=$(git rev-parse --verify "$ref")
+[ "$new" = "$head" ] || { echo "the sandbox sent another commit than it named: bring again" >&2; exit 1; }
 git rev-list --count "HEAD..$new"
-# No hook runs: a tracked one may have come with these commits.
 # On a branch named by its commit, so it never replaces another's work: when no branch is checked out, when the one that is
 # has commits of its own, or when a file here is in the way, an ignored one too.
-if git symbolic-ref -q HEAD >/dev/null; then why=$(git -c core.hooksPath=/dev/null merge -q --ff-only --no-overwrite-ignore "$new" 2>&1) && exit 0; else why="No branch is checked out."; fi
-branch=sandbox/$3-$(git rev-parse --short "$new"); # One made before may have been worked on: it stays as it is when it has the commit.
+if git symbolic-ref -q HEAD >/dev/null; then why=$(git merge -q --ff-only --no-overwrite-ignore "$new" 2>&1) && exit 0; else why="No branch is checked out."; fi
+branch=sandbox/$name-$(git rev-parse --short "$new"); # One made before may have been worked on: it stays as it is when it has the commit.
 git branch "$branch" "$new" 2>/dev/null || git merge-base --is-ancestor "$new" "$branch" || { branch=$branch-$$; git branch "$branch" "$new"; }
 echo "$branch"; echo "$why"`;
 
