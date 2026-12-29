@@ -206,3 +206,42 @@ it("sends a branch again that was amended here while another was sent", async ()
   await sent();
   assert.equal(box.sh("git log --format=%s"), "amended");
 });
+
+it("refuses to replace files put back there as they were sent, after a bring", async () => {
+  await sent();
+  box.sh("echo two > a; git commit -qam two");
+  await brought();
+  box.sh("echo one > a");
+  await assert.rejects(sent(), /uncommitted changes/);
+  assert.equal(box.sh("cat a"), "one");
+});
+
+it("tells an ignored file in the way of a folder from a folder that became a file", async () => {
+  mine.sh("mkdir d; echo x > d/x; git add .; git commit -qm d");
+  await sent();
+  mine.sh("rm -r d; echo file > d; git add .; git commit -qm file");
+  await sent();
+  assert.equal(box.sh("cat d"), "file");
+  box.sh("echo precious > local.json");
+  mine.sh(
+    "mkdir local.json; echo new > local.json/a; git add -f local.json; git commit -qm tracked",
+  );
+  await assert.rejects(sent(), /local\.json/);
+  assert.equal(box.sh("cat local.json"), "precious");
+});
+
+it("leaves nothing here or there of a send or bring that failed, and no file it could mistake", async () => {
+  mine.sh("echo SECRET > .env");
+  execFileSync("bash", ["-c", "mkdir shop; echo precious > shop/xgit"], { cwd: box.home });
+  await assert.rejects(sent([".env"]), /has files of its own/);
+  rmSync(join(box.home, "shop"), { recursive: true });
+  rmSync(box.tmp, { recursive: true });
+  await assert.rejects(sent([".env"]));
+  assert.deepEqual(readdirSync(mine.tmp), []);
+  execFileSync("mkdir", [box.tmp]);
+  await sent();
+  box.sh("echo two > a; git commit -qam two");
+  mine.sh("git checkout -q --orphan none");
+  await assert.rejects(brought());
+  assert.deepEqual([readdirSync(mine.tmp), readdirSync(box.tmp)], [[], []]);
+});

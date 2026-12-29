@@ -55,7 +55,7 @@ it("sends a repository as it is, runs there and brings the commits back", async 
   writeFileSync(join(w.repo, ".env"), "SECRET=1\n");
   w.sh("echo two > a && echo new > b && mkdir ignored && echo kept > ignored/one");
   const { value } = await w.agent(`
-const { machine, status } = await t[p + "create"]({ name: "My tests!", size: "2x4" });
+const { machine, status } = await t[p + "create"]({ name: "My tests!" });
 let outside; try { await t[p + "send"]({ machine, files: ["/etc/hosts"] }); } catch (e) { outside = String(e.message ?? e); }
 const { folder } = await t[p + "send"]({ machine, files: [".env", ${JSON.stringify(join(w.repo, "ignored/one"))}] });
 const run = (command) => t[p + "run"]({ machine, folder, command });
@@ -75,7 +75,10 @@ return { status, folder, outside, seen, failed, refused, dirty, staged, brought,
     seen: { output: string };
     failed: { exitCode: number; output: string };
     brought: { commits: number; branch: string };
-    list: { sandboxes: { machine: string; status: string; name: string }[]; max: number };
+    list: {
+      sandboxes: { machine: string; status: string; name: string; size: string }[];
+      max: number;
+    };
   };
   assert.equal(got.seen.output, "SECRET=1\nkept\ntwo\nnew\n M a\n?? b\nfirst\nmain\n");
   assert.match(got.outside, /name it from the repository's top/);
@@ -91,6 +94,7 @@ return { status, folder, outside, seen, failed, refused, dirty, staged, brought,
   assert.equal(w.sh("git for-each-ref refs/pi-sandbox"), "", "no refs are left behind");
   const mine = got.list.sandboxes.find((one) => one.machine === got.machine);
   assert.equal(mine?.status, "running");
+  assert.equal(mine?.size, "8x8");
   assert.match(mine!.name, /^my-tests-/);
   await noneLeft();
 });

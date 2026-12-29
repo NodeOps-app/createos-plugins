@@ -98,7 +98,7 @@ refuse() { echo "$to in the sandbox has $1, or send to another folder" >&2; exit
 mkdir -p "$to"; cd "$to"
 if [ -e .git ] && { git rev-parse -q --verify HEAD || git rev-parse -q --verify refs/pi/next; } >/dev/null; then
   if unsaved; then refuse "uncommitted changes: commit them there and bring them here first"; fi
-elif [ -n "$(ls -A | grep -vx .git || true)" ] || { [ -e .git ] && [ -n "$(git ls-files | head -1)" ]; }; then
+elif [ -n "$(ls -A | grep -vxF .git || true)" ] || { [ -e .git ] && [ -n "$(git ls-files | head -1)" ]; }; then
   refuse "files of its own: move them away"
 fi
 [ -e .git ] || git init -q
@@ -108,9 +108,15 @@ git fetch -q --no-tags --no-write-fetch-head "$dir/code" "+refs/pi-sandbox/*:$go
 tip=$(git rev-parse -q --verify "refs/heads/$branch" || true)
 [ -z "$(git rev-list -n 1 $(git rev-parse -q --verify HEAD || true) $tip --not "$head" --glob='refs/pi/have/*')" ] ||
   refuse "commits you don't have: bring them here first"
-# git would replace a file it ignores there without a word.
+# git would replace what it ignores there without a word: a file, one in the way of a folder, or those in a folder.
 git diff --name-only --no-renames -z --diff-filter=A "$(files)" "$new" | while IFS= read -r -d '' one; do
-  if [ -e "$one" ] || [ -L "$one" ]; then refuse "$one, a file git ignores there and has here: move it away"; fi; done
+  at=$one; while :; do
+    if { [ -e "$at" ] || [ -L "$at" ]; } && { [ "$at" = "$one" ] || [ ! -d "$at" ] || [ -L "$at" ]; } &&
+      [ -n "$(git --literal-pathspecs ls-files -o -i --exclude-standard -- "$at")" ]; then
+      refuse "$at, which git ignores there and has here: move it away"; fi
+    case $at in */*) at=\${at%/*} ;; *) break ;; esac; done; done
+# shortcut: a file edited there in the moment between this check and the next lines is replaced; lock the folder once
+# agents work in the one others send to.
 # Known before the files change: a send cut off after this can be done again.
 git update-ref refs/pi/next "$new"; git add -A; git read-tree -u --reset "$new"; git update-ref refs/pi/work "$new"
 git update-ref "refs/pi/have/$head" "$head"; git update-ref refs/pi/head "$head"
@@ -118,6 +124,7 @@ git update-ref "refs/pi/have/$head" "$head"; git update-ref refs/pi/head "$head"
 git update-ref "refs/heads/$branch" "$head" "$tip"; git symbolic-ref HEAD "refs/heads/$branch"; git reset -q
 for one in here main; do [ ! -f "$dir/$one" ] || tar -xzf "$dir/$one" --no-same-owner; done
 [ ! -f "$dir/home" ] || tar -xzf "$dir/home" --no-same-owner -C "$HOME"
+git update-ref -d refs/pi/next
 pwd`;
 
 /** Puts the repository of `folder` on `here`, and `files` git ignores, in `to` on `there`; the folder there. */
@@ -146,15 +153,16 @@ export async function send(
   ).split("\n");
   const packed = await bash(here, PACK, [args.folder, args.name, known, ...args.files], context);
   const [dir, , branch, head, author, email, ...more] = packed.split("\n") as [string, ...string[]];
-  const inbox = await bash(there, "mktemp -d", [], context);
+  let inbox = "";
   try {
+    inbox = await bash(there, "mktemp -d", [], context);
     await Promise.all(
       ["code", ...more].map((one) =>
         copy(here, `${dir}/${one}`, there, `${inbox}/${one}`, context),
       ),
     );
   } catch (error) {
-    await there.remove(inbox, { recursive: true, force: true }, context);
+    if (inbox !== "") await there.remove(inbox, { recursive: true, force: true }, context);
     throw error;
   } finally {
     // The named files are in it: secrets too.
@@ -200,17 +208,28 @@ export async function bring(
 ): Promise<{ commits: number; branch: string | null; why: string }> {
   const [bundle, head] = (await bash(there, COLLECT, [args.from], context)).split("\n");
   if (!bundle || !head) return { commits: 0, branch: null, why: "" };
-  const dir = await bash(here, "mktemp -d", [], context);
-  await copy(there, bundle, here, `${dir}/code`, context);
-  const [count, branch = null, ...why] = (
-    await bash(here, ACCEPT, [args.folder, `${dir}/code`, args.name, head], context)
-  ).split("\n");
+  let count: string;
+  let branch: string | undefined;
+  let why: string[];
+  try {
+    const dir = await bash(here, "mktemp -d", [], context);
+    await copy(there, bundle, here, `${dir}/code`, context);
+    [count = "0", branch, ...why] = (
+      await bash(here, ACCEPT, [args.folder, `${dir}/code`, args.name, head], context)
+    ).split("\n");
+  } finally {
+    await there.remove(
+      bundle.slice(0, bundle.lastIndexOf("/")),
+      { recursive: true, force: true },
+      context,
+    );
+  }
   // The next `send` then knows the sandbox's commits are here.
   await bash(
     there,
-    `cd "$1"; git update-ref "refs/pi/have/$2" "$2"; git update-ref refs/pi/head "$2"; git update-ref refs/pi/work "$2"; rm -rf "$(dirname "$3")"`,
-    [args.from, head, bundle],
+    `cd "$1"; git update-ref "refs/pi/have/$2" "$2"; git update-ref refs/pi/head "$2"; git update-ref refs/pi/work "$2"; git update-ref -d refs/pi/next`,
+    [args.from, head],
     context,
   );
-  return { commits: Number(count), branch, why: why.join("\n") };
+  return { commits: Number(count), branch: branch ?? null, why: why.join("\n") };
 }

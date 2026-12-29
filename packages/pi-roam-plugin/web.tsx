@@ -21,6 +21,7 @@ import { SignInForm } from "@earendil-works/pi-roam/v1/web/auth";
 import { MachineSettingsExtras } from "@earendil-works/pi-roam/v1/web/environments";
 import { useState } from "react";
 import {
+  DEFAULT_SIZE,
   DEFAULT_IMAGE,
   SandboxMachine,
   type SandboxInput,
@@ -33,7 +34,7 @@ import { OAUTH, SIGN_IN_FLOW, SignIn } from "./own.ts";
 /** What the page follows of the Pi's sign-in. */
 const SIGN_IN = ["signedIn", "owner", "status"] as const;
 const METHODS = [OAUTH] as const;
-const SIZES: readonly Size[] = ["1x2", "2x4", "4x8", "8x16"];
+const SIZES: readonly Size[] = ["1x2", "2x4", "4x8", "8x8", "8x16"];
 
 export default defineFacet((_host, self) => {
   thingPage(self, SandboxMachine, {
@@ -135,7 +136,7 @@ function SandboxMake({ onState, blocked }: MakeProps<SandboxInput>) {
   const { t } = useMessages(messages);
   const { holding, held } = useSignIn();
   const [name, setName] = useState("");
-  const [size, setSize] = useState<Size>("4x8");
+  const [size, setSize] = useState<Size>(DEFAULT_SIZE);
   const [image, setImage] = useState(DEFAULT_IMAGE);
   const [hours, setHours] = useState("");
   const signedIn = held?.data.signedIn === true;

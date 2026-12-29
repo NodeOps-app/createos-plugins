@@ -49,7 +49,7 @@ export const SECTION: PromptSection = {
 };
 
 const TEXT = `CreateOS sandboxes: you may make cloud Linux machines and use them as you see fit, several at once: for a heavy build or test suite, work that can run side by side, something you don't trust, or a clean machine. Small things are quicker where you are. From codemode, with t = tools and p = "${tool("")}":
-const { machine } = await t[p + "create"]({ name: "tests", size: "8x16" });
+const { machine } = await t[p + "create"]({ name: "tests" });
 const { folder } = await t[p + "send"]({ machine, files: [".env"] }); // this repository as it is now, with files git ignores
 const { exitCode, output } = await t[p + "run"]({ machine, folder, command: "bun install && bun test" });
 await t[p + "bring"]({ machine, from: folder }); // its new commits, here

@@ -25,13 +25,13 @@ API key there, Pi uses that until you sign in.
 Just ask: "run the tests on a cloud machine", "try these three ideas side by side, each on a machine of its own". You
 don't call the tools yourself; agents use them from their scripts (Pi Roam's code mode):
 
-| Tool            | What it does                                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------------------- |
-| `create`        | Makes a sandbox: 1x2 to 8x16 (vCPU x GB), `devbox:1` or another image, gone after 24 hours at most      |
-| `send`          | Puts the repository there as it is now, uncommitted changes too; ignored files (`.env`) only when named |
-| `run`           | Runs a command there: exit code and output                                                              |
-| `bring`         | Brings the commits made there back: your branch moves on, or they wait on a `sandbox/…` branch          |
-| `pause`, `list` | Pauses one; the ones you have                                                                           |
+| Tool            | What it does                                                                                               |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `create`        | Makes a sandbox: 8 vCPU and 8 GB, or 1x2 to 8x16, `devbox:1` or another image, gone after 24 hours at most |
+| `send`          | Puts the repository there as it is now, uncommitted changes too; ignored files (`.env`) only when named    |
+| `run`           | Runs a command there: exit code and output                                                                 |
+| `bring`         | Brings the commits made there back: your branch moves on, or they wait on a `sandbox/…` branch             |
+| `pause`, `list` | Pauses one; the ones you have                                                                              |
 
 A sandbox is a Pi Roam machine, so a subagent or a session can also work in it, and its Files and terminals open as on
 any machine. You can add one yourself: a place's Settings → **New here → Machines → CreateOS sandbox**.

@@ -30,6 +30,7 @@ import { createSandbox, destroySandbox, pauseSandbox, said, sandboxesOf, whoAmI 
 import { SandboxChannels } from "./channels.ts";
 import {
   DEFAULT_IMAGE,
+  DEFAULT_SIZE,
   MAX_SANDBOXES,
   Sandbox,
   SandboxMachine,
@@ -126,7 +127,7 @@ export function serveKinds(host: FacetHost<PiRoamPrincipal>): void {
         status: () => keeper.status,
         create: async ({ request, args }, ctx) => {
           const session = sessionOf(ctx);
-          const { name = "sandbox", size = "4x8", image, hours = 24 } = args;
+          const { name = "sandbox", size = DEFAULT_SIZE, image, hours = 24 } = args;
           const { thing } = await makeThing(
             await ctx.get(Things, {}),
             SandboxMachine,

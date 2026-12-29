@@ -32,8 +32,9 @@ export { messages } from "./messages.ts";
 export const MAX_SANDBOXES = 20;
 
 /** The sizes offered, as vCPU x GB of memory. */
-export const Size = oneOf("1x2", "2x4", "4x8", "8x16");
+export const Size = oneOf("1x2", "2x4", "4x8", "8x8", "8x16");
 export type Size = Static<typeof Size>;
+export const DEFAULT_SIZE: Size = "8x8";
 
 /** The image a sandbox starts from when none is named. */
 export const DEFAULT_IMAGE = "devbox:1";
@@ -100,7 +101,12 @@ export type AccountStatus = Static<typeof AccountStatus>;
 /** What `create` takes: a make's input, with a name and with defaults an agent may leave out. */
 export const CreateArgs = obj({
   name: opt(described(str({ min: 1, max: 40 }), "What it is for, in a word or two.")),
-  size: opt(described(Size, "vCPU x GB of memory; 4x8 by default.")),
+  size: opt(
+    described(
+      Size,
+      `vCPU x GB of memory; ${DEFAULT_SIZE} by default: leave it out unless that runs out of memory.`,
+    ),
+  ),
   image: opt(
     described(
       str({ min: 1, max: 200 }),
