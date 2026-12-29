@@ -125,12 +125,13 @@ The Claude Code, Codex, Pi, and OpenCode integrations use the `createos` CLI. Al
 | Package                                                                               | What it does                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [**claude-code-plugin**](./packages/claude-code-plugin)                               | Hooks-based Claude Code plugin — offload, parallel fanout, scratch shell, reusable box with sync, port tunnel, public HTTPS expose, private-network clusters, BYO-S3 disk mounts, WireGuard VPN, and snapshot/fork — all driving the authed `createos` CLI.                                                                    |
-| [**pi-extension**](./packages/pi-extension)                                           | Pi coding agent extension with all 33 `sandbox_*` tools for lifecycle, configuration, port tunnels, file sync, private networks, persistent disks, and device VPN. Built-in tools route remotely only with `--inside-sandbox`.                                                                                        |
+| [**pi-extension**](./packages/pi-extension)                                           | Pi coding agent extension with all 33 `sandbox_*` tools for lifecycle, configuration, port tunnels, file sync, private networks, persistent disks, and device VPN. Built-in tools route remotely only with `--inside-sandbox`.                                                                                                 |
 | [**createos-sandbox-codex**](./packages/codex-plugin)                                 | Codex plugin — the `cos` driver, the `using-createos-sandbox` skill, and session-start / offload-hint hooks. Same engine as the Claude Code plugin.                                                                                                                                                                            |
 | [**@createos/opencode**](./packages/opencode-plugin)                                  | Native OpenCode V2 plugin with 54 sandbox tools, opt-in remote shell/file routing, session-scoped persistence, managed processes, and a public RPC contract.                                                                                                                                                                   |
 | [**@nodeops-createos/dsh-createos**](./packages/dsh-createos)                         | DeepSeek Harness bundle that replaces `ctx.fs` and `ctx.subprocess` together, so Bash, file, LSP, and PTY consumers operate inside one CreateOS sandbox without provider-specific tool forks.                                                                                                                                  |
 | [**createos.sandbox**](./packages/herdr-plugin)                                       | Herdr plugin that runs Claude Code, Codex, OpenCode, Pi, or Cursor **inside** a CreateOS Sandbox and attaches its PTY to a Herdr pane. One pane maps to one sandbox, with filtered upload, two-way sync, patch apply back, and Herdr agent detection.                                                                          |
 | [**langflow-sandbox-createos**](./packages/langflow-sandbox-createos)                 | Langflow integration (Python, pip) — three surfaces from one install: a **sandbox backend** hardening the Python Interpreter, a **CreateOS Sandbox component** with guest reuse and file return, and an **executor** that runs a whole flow graph in a microVM. A Langflow host with no KVM/HVF still gets hardware isolation. |
+| [**@createos/pi-roam**](./packages/pi-roam-plugin)                                    | Pi Roam plugin: CreateOS Sandboxes as Pi Roam machines, with tools for its agents to make them, send code there, run it and bring the commits back. Works for sessions, subagents and boards.                                                                                                                                  |
 | [**createos-orca-plugin**](https://github.com/NodeOps-app/createos-orca-plugin)       | Orca VM recipe — runs a whole Orca workspace on a disposable microVM instead of your laptop. Lives in its own repository, because Orca installs a plugin from a repository root. Optionally installs Claude Code, Codex, Cursor, OpenCode, or Pi.                                                                              |
 | [**@createos/n8n-nodes-createos**](https://github.com/NodeOps-app/n8n-nodes-createos) | n8n community node — create and manage sandboxes, run shell commands, transfer files, and manage templates, networks, and disks from n8n workflows. Lives in its own repository; talks to the REST API with a **CreateOS API** credential, not the CLI.                                                                        |
 
@@ -198,9 +199,9 @@ Pi and built-in tools run locally by default. `--inside-sandbox` routes built-in
 
 ### Flags
 
-| Flag                          | Purpose                                |
-| ----------------------------- | -------------------------------------- |
-| `--inside-sandbox`   | Run Pi inside a sandbox                |
+| Flag                         | Purpose                                |
+| ---------------------------- | -------------------------------------- |
+| `--inside-sandbox`           | Run Pi inside a sandbox                |
 | `--sandbox-shape <shape>`    | Sandbox shape (default: `s-2vcpu-2gb`) |
 | `--sandbox-rootfs <name>`    | Base image or template                 |
 | `--sandbox-network <name>`   | Network(s) to join at creation         |
@@ -326,6 +327,7 @@ createos-plugin/                      # marketplace root
 │  │  ├─ src/subprocess/              # CreateOS-backed ctx.subprocess + PTY provider
 │  │  └─ README.md
 │  ├─ langflow-sandbox-createos/       # Langflow sandbox backend (Python, pip)
+│  ├─ pi-roam-plugin/                  # Pi Roam plugin (TypeScript, loaded as source)
 │  │  ├─ pyproject.toml                # lfx.sandbox_backends entry point
 │  │  ├─ src/langflow_sandbox_createos/ # the backend
 │  │  ├─ tests/test_backend.py         # httpx.MockTransport control plane
@@ -360,6 +362,7 @@ Issues and PRs welcome. The Claude Code, Codex, Pi, and OpenCode plugins are thi
 - [DeepSeek Harness plugin README](./packages/dsh-createos/README.md)
 - [Herdr plugin README](./packages/herdr-plugin/README.md)
 - [Langflow sandbox backend README](./packages/langflow-sandbox-createos/README.md)
+- [Pi Roam plugin README](./packages/pi-roam-plugin/README.md)
 - [Herdr plugins](https://herdr.dev/docs/plugins/) — how Herdr plugins work
 - [Orca plugin README](https://github.com/NodeOps-app/createos-orca-plugin#readme) — separate repository
 - [n8n node README](https://github.com/NodeOps-app/n8n-nodes-createos#readme) — separate repository

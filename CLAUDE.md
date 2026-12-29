@@ -1,8 +1,8 @@
 # CLAUDE.md — createos (integrations)
 
-Public plugin marketplace and integrations for CreateOS Sandbox. Six packages
+Public plugin marketplace and integrations for CreateOS Sandbox. Seven packages
 ship host integrations that run ad-hoc / heavy / untrusted code in disposable
-CreateOS sandboxes — five through the authed `createos` CLI, one (Langflow)
+CreateOS sandboxes — five through the authed `createos` CLI, two (Langflow, Pi Roam)
 straight against the REST API:
 
 | Package                          | IDE / host       | Path                                  |
@@ -13,6 +13,7 @@ straight against the REST API:
 | `@nodeops-createos/dsh-createos` | DeepSeek Harness | `packages/dsh-createos/`              |
 | `createos.sandbox`               | Herdr            | `packages/herdr-plugin/`              |
 | `langflow-sandbox-createos`      | Langflow         | `packages/langflow-sandbox-createos/` |
+| `@createos/pi-roam`              | Pi Roam          | `packages/pi-roam-plugin/`            |
 
 `langflow-sandbox-createos/` is the odd one out twice over: it is **Python**, not
 TypeScript, and it does not drive the `createos` CLI — it talks to the control
@@ -60,6 +61,12 @@ inside a sandbox and attaches its PTY to a Herdr pane. It is TypeScript run by
 `bun`, and it calls the `createos` CLI and the `herdr` CLI as subprocesses —
 Herdr has no plugin SDK, its CLI is the whole plugin API. Read
 `packages/herdr-plugin/README.md` before touching it.
+
+`pi-roam-plugin/` is a Pi Roam plugin, not a Pi extension: a sandbox is a Pi Roam
+machine kind, so Pi's own tools, terminals and subagents work in it unchanged. It
+calls the REST API and its TCP tunnel itself, on Pi's server only; workers and
+agents never get the credential. OAuth tokens go in the access-token header, never
+in `Authorization: Bearer`, which the sandbox API refuses.
 
 The Orca integration is **not** in this repository. Orca installs a plugin by
 cloning a whole repository and reading `orca-plugin.json` from its root, so a

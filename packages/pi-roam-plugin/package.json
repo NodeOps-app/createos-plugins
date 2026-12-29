@@ -1,0 +1,42 @@
+{
+  "name": "@createos/pi-roam",
+  "version": "0.1.0",
+  "description": "Cloud Linux machines from CreateOS for your sessions, subagents and boards. Agents make their own, send code there, run it and bring commits back.",
+  "keywords": [
+    "createos",
+    "pi-roam",
+    "pi-roam-plugin",
+    "sandbox"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NodeOps-app/createos-plugins.git",
+    "directory": "packages/pi-roam-plugin"
+  },
+  "files": [
+    "*.ts",
+    "*.tsx",
+    "plugin.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    "./contract": "./contract.ts"
+  },
+  "scripts": {
+    "check": "tsc -p . && pi-roam plugin check .",
+    "test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-force-exit --test-timeout=180000 \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@earendil-works/pi-roam": "^1.12.0",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-roam": "^1.12.0"
+  },
+  "engines": {
+    "node": ">=26.15.1"
+  }
+}
