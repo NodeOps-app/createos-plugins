@@ -11,6 +11,7 @@ import { signInFlow } from "./flow.ts";
 import { serveForwards } from "./forwards.ts";
 import { serveKinds } from "./machine.ts";
 import { sandboxesPlugin } from "./plugin.ts";
+import { serveSweep } from "./sweep.ts";
 import { serveTargets } from "./targets.ts";
 
 export default defineFacet((host) => {
@@ -19,6 +20,7 @@ export default defineFacet((host) => {
   serveChannels(host);
   serveTargets(host);
   serveForwards(host);
+  serveSweep(host);
   contribute(host, sandboxesPlugin.id("sign-in-flow"), (self) =>
     self.contribute(CredentialFlows, [signInFlow]),
   );

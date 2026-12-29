@@ -80,7 +80,7 @@ echo "$dir"; basename "$PWD"; git symbolic-ref -q --short HEAD || echo work; ech
 for one in here main home; do [ ! -f "$dir/$one" ] || echo $one; done`;
 
 /** bash: `unsaved`, whether a sandbox's copy has work that is neither in its last commit nor what was sent. */
-const UNSAVED = `
+export const UNSAVED = `
 files() { # the files as they are, as a tree, the real index untouched
   local index; index=$(mktemp); cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
   GIT_INDEX_FILE=$index git add -A; GIT_INDEX_FILE=$index git write-tree; rm -f "$index"; }

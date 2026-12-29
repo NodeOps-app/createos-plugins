@@ -27,6 +27,8 @@ export type Fake = {
   live(): Box[];
   /** Whether a sandbox opened to the web is given an address. */
   addresses: boolean;
+  /** What a look at a sandbox finds (`sweep.ts`). */
+  look: string;
   /** Creates to refuse, as when no host has room. */
   noRoom: number;
   /** Closes every connection to a sandbox. */
@@ -110,7 +112,7 @@ export async function fakeCreateOS(): Promise<Fake> {
         box.web = Boolean((body() as { ingress_enabled?: boolean }).ingress_enabled);
       if (action === "pause") box.status = "paused";
       if (action === "resume") box.status = "running";
-      if (action === "exec") return answer(200, { result: { exit_code: 0, stdout: "" } });
+      if (action === "exec") return answer(200, { result: { exit_code: 0, stdout: fake.look } });
       answer(200, view(box));
     });
   });
@@ -151,6 +153,7 @@ export async function fakeCreateOS(): Promise<Fake> {
   fake = {
     addresses: true,
     noRoom: 0,
+    look: "in use",
     cut: () => {
       for (const stream of streams) stream.destroy();
     },

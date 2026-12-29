@@ -7,10 +7,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, it } from "node:test";
 import { type SessionId, Workspace, type WorkspaceId, withTicks } from "@earendil-works/pi-roam/v1";
-import { localKey, sandboxesOf } from "../api.ts";
+import { bash, createSandbox, destroySandbox, localKey, sandboxesOf } from "../api.ts";
+import { look, sweep } from "../sweep.ts";
 import { MAX_SANDBOXES } from "../contract.ts";
 import { type Fake, fakeCreateOS, KEY } from "./fake.ts";
-import { type World, world } from "./world.ts";
+import { context, type World, world } from "./world.ts";
 
 const LIVE = process.env.CREATEOS_LIVE === "1";
 let fake: Fake | undefined;
@@ -246,6 +247,70 @@ return why;`);
   await remove(session);
   await noneLeft();
 });
+
+it("removes an agent's sandbox nobody uses, and no other", { skip: LIVE }, async () => {
+  const round = () => w.t.host.root(sweep, context);
+  const { value, session } = await w.agent(
+    `return (await t[p + "create"]({ size: "1x2" })).machine;`,
+  );
+  for (const found of ["in use", "unsaved work in /root/shop", "unclear: no pgrep"]) {
+    fake!.look = found;
+    assert.deepEqual(await round(), [], found);
+  }
+  fake!.look = "unused";
+  const [box] = fake!.live();
+  box!.web = true;
+  assert.deepEqual(await round(), [], "open to the web");
+  box!.web = false;
+  const { "pi-roam-agent": agent, ...person } = box!.labels;
+  box!.labels = person;
+  assert.deepEqual(await round(), [], "a person's");
+  box!.labels = { ...person, "pi-roam-agent": agent!, "pi-roam-thing": "of-another-pi" };
+  assert.deepEqual(await round(), [], "another Pi's");
+  box!.labels = { ...person, "pi-roam-agent": agent! };
+  assert.deepEqual(await round(), [value]);
+  await noneLeft();
+  fake!.look = "in use";
+  await remove(session);
+});
+
+it(
+  "tells a sandbox that is used, or has unsaved work, from one that isn't",
+  { skip: !LIVE },
+  async () => {
+    const auth = { header: "X-Api-Key", token: localKey() } as const;
+    const thing = `look-${Date.now()}`;
+    const { id } = await createSandbox(auth, thing, { name: "look", size: "2x4", hours: 1 });
+    const run = (script: string) => bash(auth, id, script, AbortSignal.timeout(60_000));
+    try {
+      await run("mkdir -p /opt/pi-roam");
+      assert.equal(await look(auth, id, 5), "in use", "the first look");
+      await new Promise((resolve) => setTimeout(resolve, 6000));
+      assert.equal(await look(auth, id, 5), "unused");
+      await run("true");
+      assert.equal(await look(auth, id, 5), "in use", "after one short command");
+      await run(
+        "cd; mkdir -p project/.worktrees; cd project/.worktrees; git init -q r; ln -s $PWD/r ~/r; cd r; git config user.name T; git config user.email t@e; echo 1 > a",
+      );
+      await look(auth, id, 0);
+      assert.match(
+        await look(auth, id, 0),
+        /unsaved work in \/root\/project\/.worktrees\/r/,
+        "a new file",
+      );
+      await run("cd ~/r; git add a; git commit -qm a");
+      assert.match(await look(auth, id, 0), /unsaved/, "a commit not brought");
+      await run("cd ~/r; git update-ref refs/pi/have/x HEAD");
+      assert.equal(await look(auth, id, 0), "unused", "brought");
+      await run("(exec -a 'pi-env-0a serve' bash -c 'sleep 60; true') >/dev/null 2>&1 & sleep 1");
+      await look(auth, id, 3);
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      assert.equal(await look(auth, id, 3), "in use", "a long quiet command");
+    } finally {
+      await destroySandbox(auth, thing, id);
+    }
+  },
+);
 
 it("destroys a session's sandboxes with the session", async () => {
   const { session } = await w.agent(`await t[p + "create"]({ size: "1x2" }); return 1;`);

@@ -93,14 +93,19 @@ export function serveKinds(host: FacetHost<PiRoamPrincipal>): void {
         },
       };
     },
-    making: async ({ thing, input }, ctx) => {
+    making: async ({ thing, input, by }, ctx) => {
       const { size, image = DEFAULT_IMAGE } = input;
       const auth = await authOf(ctx);
       try {
         const account = await whoAmI(auth);
         // Kept first: were this make cut off, `deleted` still knows whose account to look on.
         await SandboxValue.start(thing, { ...NONE, size, image, account }, ctx);
-        const { id, name, expires_at } = await createSandbox(auth, thing, input);
+        const { id, name, expires_at } = await createSandbox(
+          auth,
+          thing,
+          input,
+          by.kind === "agent",
+        );
         const expires = expires_at === undefined ? null : Date.parse(expires_at);
         await SandboxValue.start(thing, { id, name, size, image, account, expires }, ctx);
       } catch (error) {

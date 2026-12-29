@@ -29,6 +29,8 @@ const PORT = 7707;
 /** Every sandbox a Pi made, on any Pi of the account, and which thing it is for. */
 const PI_LABEL = "pi-roam";
 const THING_LABEL = "pi-roam-thing";
+/** On an agent's, which may be removed when nobody uses it (`sweep.ts`); a person's stays. */
+const AGENT_LABEL = "pi-roam-agent";
 
 /** A failed request: its HTTP status and CreateOS's words. */
 export class ApiError extends Error {
@@ -134,6 +136,12 @@ export async function sandboxesOf(auth: Auth): Promise<ReadonlyMap<string, Remot
 
 const thingOf = (one: Remote) => one.labels?.[THING_LABEL] ?? one.id;
 
+/** The running ones agents made, by thing, but for those open to the web: a page may be all that is used of one. */
+export async function agentsRunning(auth: Auth): Promise<ReadonlyMap<string, Remote>> {
+  const all = await page(auth, { [AGENT_LABEL]: "1" }, "&status=running");
+  return new Map(all.filter((one) => !one.ingress_url_template).map((one) => [thingOf(one), one]));
+}
+
 /** Asked for by status: the list keeps every sandbox there ever was. */
 async function madeByPi(auth: Auth): Promise<readonly Remote[]> {
   const pages = await Promise.all(
@@ -167,6 +175,7 @@ export async function createSandbox(
   auth: Auth,
   thing: string,
   input: SandboxInput,
+  byAgent = false,
 ): Promise<Remote> {
   const check = counting.then(async () => {
     // Those starting before the list was asked for count too: one may be done, and missing in it, by the time it comes.
@@ -188,7 +197,7 @@ export async function createSandbox(
     shape: `s-${vcpu}vcpu-${memory}gb`,
     rootfs: input.image ?? DEFAULT_IMAGE,
     disk_mib: DISK_MIB,
-    labels: { [PI_LABEL]: "1", [THING_LABEL]: thing },
+    labels: { [PI_LABEL]: "1", [THING_LABEL]: thing, ...(byAgent ? { [AGENT_LABEL]: "1" } : {}) },
     // Never pauses by itself: CreateOS does that only when asked to (`auto_pause_after_seconds`).
     ...(input.hours === undefined ? {} : { timeout_minutes: input.hours * 60 }),
   };
@@ -306,7 +315,7 @@ function daemonFile() {
 }
 
 /** `script` run by bash in sandbox `id`: its exit code and output. */
-async function bash(auth: Auth, id: string, script: string, signal: AbortSignal) {
+export async function bash(auth: Auth, id: string, script: string, signal: AbortSignal) {
   const { result } = await call<{
     result: { stdout?: string; stderr?: string; exit_code: number };
   }>(auth, "POST", `/sandboxes/${id}/exec`, { cmd: "bash", args: ["-c", script] }, signal);
