@@ -288,14 +288,16 @@ async function awake(auth: Auth, id: string, signal: AbortSignal): Promise<Remot
 }
 
 /** The daemon for sandboxes (CreateOS runs x86-64 only), read once. */
-let daemon: Promise<{ bytes: Uint8Array; path: string }> | undefined;
+let daemon: Promise<{ bytes: Uint8Array; path: string; version: string }> | undefined;
 function daemonFile() {
   daemon ??= (async () => {
     const file = piEnvDaemons().for({ platform: "linux", arch: "x64" });
     if (file === undefined) throw new Error("this Pi Roam has no pi-env for linux-x64");
     const bytes = new Uint8Array(await readFile(file));
+    const own = await readFile(join(file, "../../../package.json"), "utf8").catch(() => "{}");
     return {
       bytes,
+      version: String((JSON.parse(own) as { version?: string }).version ?? ""),
       path: `/opt/pi-roam/pi-env-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}`,
     };
   })();
@@ -313,7 +315,7 @@ async function bash(auth: Auth, id: string, script: string, signal: AbortSignal)
 
 /** Puts pi-env in sandbox `id` when it is missing, and starts it when nothing listens. */
 async function deploy(auth: Auth, id: string, signal: AbortSignal): Promise<void> {
-  const { bytes, path } = await daemonFile();
+  const { bytes, path, version } = await daemonFile();
   const up = `(: </dev/tcp/127.0.0.1/${PORT}) 2>/dev/null`;
   // Run twice at once (two sessions), the second socat finds the port taken and ends: no harm.
   const start = `${up} && exit 0
@@ -330,14 +332,23 @@ for i in $(seq 50); do ${up} && exit 0; sleep 0.1; done; echo "pi-env does not l
   let ran = await bash(auth, id, start, signal);
   if (ran.code === 3) {
     const part = `${path}.${Math.random().toString(36).slice(2)}`;
-    await bash(auth, id, "mkdir -p /opt/pi-roam", signal);
-    await call(
+    // From npm, where the sandbox is quicker than this server's line may be; else from here.
+    const fetched = await bash(
       auth,
-      "PUT",
-      `/sandboxes/${id}/files?path=${encodeURIComponent(part)}`,
-      bytes,
+      id,
+      `mkdir -p /opt/pi-roam; set -o pipefail
+curl -fsSL -m 20 https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-${version}.tgz | tar -xzO package/bin/pi-env-linux-x64/pi-env >${part} &&
+  chmod 755 ${part} && [[ "$(${part} --version)" = "pi-env ${version}"* ]]`,
       signal,
     );
+    if (fetched.code !== 0)
+      await call(
+        auth,
+        "PUT",
+        `/sandboxes/${id}/files?path=${encodeURIComponent(part)}`,
+        bytes,
+        signal,
+      );
     ran = await bash(auth, id, `chmod 755 ${part} && mv -f ${part} ${path}\n${start}`, signal);
   }
   if (ran.code !== 0) throw sandboxError(messages.message("deployFailed"), ran.text);

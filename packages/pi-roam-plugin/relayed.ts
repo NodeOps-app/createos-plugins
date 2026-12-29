@@ -1,8 +1,9 @@
 // A pi-env connection's byte stream through the server's relay, for the server's own connections and a worker's alike.
-// Imports only Node and types, so both facets use it.
+// Both facets use it.
 
 import { connect } from "node:net";
 import type { Transport, TransportEvents } from "@earendil-works/pi-roam/v1/worker";
+import { english } from "./messages.ts";
 import type { SandboxTarget } from "./own.ts";
 
 /** A byte stream to the machine through the relay at `target`, for the pi-env session `token`. */
@@ -31,8 +32,11 @@ export function relayed(
       const end = answer.indexOf("\n");
       if (end < 0) return;
       const line = answer.subarray(0, end).toString("utf8");
-      if (line !== "ok")
-        return reject(new Error(`createos: refused (${line.replace(/^error /, "")})`));
+      if (line !== "ok") {
+        const key = line.replace(/^error /, "");
+        const said = (english as Readonly<Record<string, unknown>>)[key];
+        return reject(new Error(`createos: ${typeof said === "string" ? said : key}`));
+      }
       open = true;
       resolve(transport);
       const rest = answer.subarray(end + 1);
