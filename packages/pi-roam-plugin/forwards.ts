@@ -114,6 +114,9 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
       read,
       open: async (machine, { port, name = "", public: open, opened }) => {
         if (open !== true) throw publicOnly();
+        // CreateOS's own: SSH, its helper in the sandbox, raw VNC.
+        if (port === 22 || (port >= 1023 && port <= 1029) || (port >= 5900 && port <= 5907))
+          throw invalid("args", `createos: port ${port} is never open to the web: use another`);
         return change(machine, async ({ now, set, auth, sandbox }) => {
           const before = now();
           const listed = async (url: string | null): Promise<Forward> => {

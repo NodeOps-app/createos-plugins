@@ -58,29 +58,36 @@ async function call<T>(
   signal: AbortSignal = AbortSignal.timeout(60_000),
 ): Promise<T> {
   const raw = body instanceof Uint8Array;
-  const response = await fetch(`${baseURL()}/v1${path}`, {
-    method,
-    headers: {
-      [auth.header]: auth.token,
-      ...(body === undefined
-        ? {}
-        : { "Content-Type": raw ? "application/octet-stream" : "application/json" }),
-    },
-    ...(body === undefined ? {} : { body: raw ? new Uint8Array(body) : JSON.stringify(body) }),
-    signal,
-    redirect: "error", // it would take the credential along
-  });
-  const text = await response.text();
-  const answer = parsed(text);
-  if (!response.ok) {
+  for (let tries = 1; ; tries++) {
+    const response = await fetch(`${baseURL()}/v1${path}`, {
+      method,
+      headers: {
+        [auth.header]: auth.token,
+        ...(body === undefined
+          ? {}
+          : { "Content-Type": raw ? "application/octet-stream" : "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: raw ? new Uint8Array(body) : JSON.stringify(body) }),
+      signal,
+      redirect: "error", // it would take the credential along
+    });
+    const text = await response.text();
+    const answer = parsed(text);
+    if (response.ok) return answer?.data as T;
+    // Too many at this moment, not a used-up quota.
+    if (response.status === 429 && tries < 4 && /rate limit|busy/.test(text)) {
+      await sleep(tries * 2000);
+      continue;
+    }
     const said = answer?.data ?? answer?.message ?? text;
     throw new ApiError(
       response.status,
       `${response.status} ${typeof said === "string" ? said : JSON.stringify(said)}`.slice(0, 500),
     );
   }
-  return answer?.data as T;
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function parsed(text: string): { data?: unknown; message?: unknown } | undefined {
   try {
@@ -118,28 +125,31 @@ export type Remote = {
 
 const OVER: ReadonlySet<string> = new Set(["destroyed", "destroying", "failed"]);
 
+const LIVE = ["creating", "running", "pausing", "paused", "resuming", "forking", "error"];
+
 /** The account's sandboxes made by a Pi that still exist, by the thing each is for. */
 export async function sandboxesOf(auth: Auth): Promise<ReadonlyMap<string, Remote>> {
-  const live = await labelled(auth, { [PI_LABEL]: "1" });
-  return new Map(live.map((one) => [thingOf(one), one]));
+  return new Map((await madeByPi(auth)).map((one) => [thingOf(one), one]));
 }
 
 const thingOf = (one: Remote) => one.labels?.[THING_LABEL] ?? one.id;
 
-/** The account's sandboxes with `wanted` as labels that still exist. */
-async function labelled(auth: Auth, wanted: Record<string, string>): Promise<readonly Remote[]> {
-  const labels = JSON.stringify(wanted);
-  const live: Remote[] = [];
-  // Gone ones are listed too, so every page is read.
-  for (let offset = 0; ; offset += 200) {
-    const { data } = await call<{ data: Remote[] | null }>(
-      auth,
-      "GET",
-      `/sandboxes?limit=200&offset=${offset}&labels=${encodeURIComponent(labels)}`,
-    );
-    live.push(...(data ?? []).filter((one) => !OVER.has(one.status)));
-    if ((data ?? []).length < 200) return live;
-  }
+/** Asked for by status: the list keeps every sandbox there ever was. */
+async function madeByPi(auth: Auth): Promise<readonly Remote[]> {
+  const pages = await Promise.all(
+    LIVE.map((status) => page(auth, { [PI_LABEL]: "1" }, `&status=${status}`)),
+  );
+  // One that changed meanwhile can be in two.
+  return [...new Map(pages.flat().map((one) => [one.id, one])).values()];
+}
+
+/** The sandboxes made for `thing` that still exist. */
+const madeFor = async (auth: Auth, thing: string) =>
+  (await page(auth, { [THING_LABEL]: thing })).filter((one) => !OVER.has(one.status));
+
+async function page(auth: Auth, labels: Record<string, string>, more = "") {
+  const query = `limit=200&labels=${encodeURIComponent(JSON.stringify(labels))}${more}`;
+  return (await call<{ data: Remote[] | null }>(auth, "GET", `/sandboxes?${query}`)).data ?? [];
 }
 
 // The things whose create is under way and which the API may not list yet, and the last check of the count: one at a
@@ -148,6 +158,9 @@ async function labelled(auth: Auth, wanted: Record<string, string>): Promise<rea
 // the account still holds. Ask for one there per label once that matters.
 const starting = new Set<string>();
 let counting: Promise<unknown> = Promise.resolve();
+
+/** 30 GB: what CreateOS gives by itself (10) fills with a few Docker images; it takes steps of 10, up to 60. */
+const DISK_MIB = 30 * 1024;
 
 /** Makes `thing`'s sandbox, or answers the one an earlier try made. */
 export async function createSandbox(
@@ -158,7 +171,7 @@ export async function createSandbox(
   const check = counting.then(async () => {
     // Those starting before the list was asked for count too: one may be done, and missing in it, by the time it comes.
     const before = [...starting];
-    const live = await labelled(auth, { [PI_LABEL]: "1" });
+    const live = await madeByPi(auth);
     const things = new Set(live.map(thingOf));
     if (things.has(thing)) return live.find((one) => thingOf(one) === thing);
     if (live.length + before.filter((one) => !things.has(one)).length >= MAX_SANDBOXES)
@@ -170,22 +183,31 @@ export async function createSandbox(
   const found = await check;
   if (found !== undefined) return found;
   const [vcpu, memory] = input.size.split("x");
+  const wanted = {
+    name: hostName(input.name, thing),
+    shape: `s-${vcpu}vcpu-${memory}gb`,
+    rootfs: input.image ?? DEFAULT_IMAGE,
+    disk_mib: DISK_MIB,
+    labels: { [PI_LABEL]: "1", [THING_LABEL]: thing },
+    // Never pauses by itself: CreateOS does that only when asked to (`auto_pause_after_seconds`).
+    ...(input.hours === undefined ? {} : { timeout_minutes: input.hours * 60 }),
+  };
+  // An image a host doesn't have yet is fetched first.
+  const signal = AbortSignal.timeout(240_000);
   try {
-    return await call<Remote>(auth, "POST", "/sandboxes", {
-      name: hostName(input.name, thing),
-      shape: `s-${vcpu}vcpu-${memory}gb`,
-      rootfs: input.image ?? DEFAULT_IMAGE,
-      labels: { [PI_LABEL]: "1", [THING_LABEL]: thing },
-      // Never pauses by itself: CreateOS does that only when asked to (`auto_pause_after_seconds`).
-      ...(input.hours === undefined ? {} : { timeout_minutes: input.hours * 60 }),
-    });
-  } catch (error) {
-    if (error instanceof ApiError) throw error;
-    // The answer was lost, not the sandbox: it is this thing's all the same.
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    const [made] = await labelled(auth, { [THING_LABEL]: thing });
-    if (made === undefined) throw error;
-    return made;
+    for (let tries = 1; ; tries++) {
+      try {
+        const made = await call<Remote>(auth, "POST", "/sandboxes", wanted, signal);
+        return made.status === "running" ? made : await awake(auth, made.id, signal);
+      } catch (error) {
+        if (error instanceof ApiError && error.status < 500) throw error;
+        // No host has room now, or the answer was lost: then the sandbox is this thing's all the same.
+        await sleep(tries * 2000);
+        const [made] = await madeFor(auth, thing);
+        if (made !== undefined) return await awake(auth, made.id, signal);
+        if (tries === 3) throw error;
+      }
+    }
   } finally {
     starting.delete(thing);
   }
@@ -204,7 +226,7 @@ export function hostName(name: string, thing: string): string {
 
 /** Destroys sandbox `known` (`""`: its make was cut off) and every other made for `thing`; one already gone is fine. */
 export async function destroySandbox(auth: Auth, thing: string, known: string): Promise<void> {
-  const found = await labelled(auth, { [THING_LABEL]: thing });
+  const found = await madeFor(auth, thing);
   for (const id of new Set([...(known === "" ? [] : [known]), ...found.map((one) => one.id)]))
     await call(auth, "DELETE", `/sandboxes/${id}`).catch((error: unknown) => {
       if (!(error instanceof ApiError && error.status === 404)) throw error;
@@ -240,24 +262,28 @@ export async function closeToWeb(auth: Auth, id: string): Promise<void> {
   await call(auth, "PATCH", `/sandboxes/${id}`, { ingress_enabled: false });
 }
 
-/** Sandbox `id` running: resumed when paused, waited for while it changes. */
-async function awake(auth: Auth, id: string, signal: AbortSignal): Promise<void> {
+/** Sandbox `id` once it runs: resumed when paused, waited for while it changes (a host's maintenance moves it too). */
+async function awake(auth: Auth, id: string, signal: AbortSignal): Promise<Remote> {
   let why = "";
   let failed = 0;
-  for (const end = Date.now() + 60_000; ; ) {
-    const { status } = await call<Remote>(auth, "GET", `/sandboxes/${id}`, undefined, signal);
-    if (status === "running") return;
-    if (OVER.has(status)) throw new ApiError(404, `the sandbox is ${status}`);
-    // Another caller may have resumed it meanwhile: the next look decides.
+  const start = Date.now();
+  for (;;) {
+    const now = await call<Remote>(auth, "GET", `/sandboxes/${id}`, undefined, signal);
+    if (now.status === "running") return now;
+    if (OVER.has(now.status)) throw new ApiError(404, `the sandbox is ${now.status}`);
     // One that failed to start may be tried again, on another host.
-    if (status === "error" && ++failed > 3)
+    if (now.status === "error" && ++failed > 3)
       throw new ApiError(502, `the sandbox doesn't start again ${why}`);
-    if (status === "paused" || status === "error")
+    // Another caller may have resumed it meanwhile: the next look decides.
+    if (now.status === "paused" || now.status === "error")
       await call(auth, "POST", `/sandboxes/${id}/resume`, {}, signal).catch((error: unknown) => {
+        // No credit, or a used-up quota: waiting doesn't help.
+        if (error instanceof ApiError && [402, 429].includes(error.status)) throw error;
         why = String(error);
       });
-    if (Date.now() > end) throw new ApiError(504, `the sandbox is still ${status} ${why}`);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (Date.now() - start > 200_000)
+      throw new ApiError(504, `the sandbox is still ${now.status} ${why}`);
+    await sleep(Date.now() - start < 5000 ? 300 : 2000);
   }
 }
 
@@ -292,9 +318,12 @@ async function deploy(auth: Auth, id: string, signal: AbortSignal): Promise<void
   // Run twice at once (two sessions), the second socat finds the port taken and ends: no harm.
   const start = `${up} && exit 0
 [ -x ${path} ] || exit 3
-command -v socat >/dev/null || { apt-get install -y -qq socat || { apt-get update -qq && apt-get install -y -qq socat; }; } >/dev/null 2>&1
+command -v socat >/dev/null || { apt-get install -y -qq -o DPkg::Lock::Timeout=60 socat || { apt-get update -qq && apt-get install -y -qq -o DPkg::Lock::Timeout=60 socat; }; } >/dev/null 2>&1
 command -v socat >/dev/null || { echo "socat is missing"; exit 1; }
 export HOME="\${HOME:-/root}"; cd "$HOME"
+# A sandbox starts with 1024 open files, 256 MB of shared memory and few file watches: test suites, Chrome and dev
+# servers need more. Where an image doesn't allow it, it stays as it is.
+{ ulimit -n 1048576 || ulimit -n "$(ulimit -Hn)"; mount -o remount,size=50% /dev/shm; sysctl -qw fs.inotify.max_user_watches=1048576 fs.inotify.max_user_instances=8192; } >/dev/null 2>&1 || true
 printf '#!/bin/sh\\nread -r t; exec ${path} serve --token "$t"\\n' >/opt/pi-roam/serve && chmod 755 /opt/pi-roam/serve
 setsid nohup socat TCP-LISTEN:${PORT},bind=127.0.0.1,fork EXEC:/opt/pi-roam/serve </dev/null >/dev/null 2>&1 &
 for i in $(seq 50); do ${up} && exit 0; sleep 0.1; done; echo "pi-env does not listen"; exit 1`;
@@ -323,7 +352,7 @@ function prepared(auth: Auth, id: string): Promise<void> {
   const known = ready.get(id);
   if (known !== undefined) return known;
   // Under a time limit of its own: several openings share it, and one that leaves must not end the others'.
-  const signal = AbortSignal.timeout(180_000);
+  const signal = AbortSignal.timeout(300_000);
   const preparing = (async () => {
     await pausing.get(id);
     await awake(auth, id, signal);

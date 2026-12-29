@@ -207,6 +207,46 @@ it("destroys a sandbox whose labels were changed", { skip: LIVE }, async () => {
   }
 });
 
+it("tries again when no host has room, and answers once it runs", { skip: LIVE }, async () => {
+  fake!.noRoom = 2;
+  const { value, session } = await w.agent(`return await t[p + "create"]({ size: "1x2" });`);
+  assert.equal((value as { status: string }).status, "running");
+  assert.equal(fake!.live()[0]?.status, "running");
+  await remove(session);
+  await noneLeft();
+});
+
+it("says that a command may have run when the connection is lost", { skip: LIVE }, async () => {
+  const lost = w.agent(`
+const { machine } = await t[p + "create"]({ size: "1x2" });
+try { return await t[p + "run"]({ machine, folder: (await t[p + "send"]({ machine })).folder, command: "touch started; sleep 20" }); } catch (e) { return String(e.message ?? e); }`);
+  for (
+    const end = Date.now() + 15_000;
+    ;
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  ) {
+    if (fake!.live().some((box) => existsSync(join(box.home, "shop/started")))) break;
+    assert.ok(Date.now() < end, "it never started");
+  }
+  fake!.cut();
+  const { value, session } = await lost;
+  assert.match(String(value), /look there before you run it again/);
+  await remove(session);
+  await noneLeft();
+});
+
+it("refuses to open a port CreateOS never lets through", { skip: LIVE }, async () => {
+  const { value, session } = await w.agent(`
+const { machine } = await t[p + "create"]({ size: "1x2" });
+await t.pi__sessions__session__configure({ location: { machine, folder: "/tmp" } });
+let why = "opened"; try { await t.pi__ports__forwards__open({ port: 5900, public: true }); } catch (e) { why = String(e.message ?? e); }
+await t.pi__sessions__session__configure({ location: { machine: ${JSON.stringify(w.machine)}, folder: ${JSON.stringify(w.repo)} } });
+return why;`);
+  assert.match(String(value), /5900/);
+  await remove(session);
+  await noneLeft();
+});
+
 it("destroys a session's sandboxes with the session", async () => {
   const { session } = await w.agent(`await t[p + "create"]({ size: "1x2" }); return 1;`);
   assert.ok((await existing()) > before_);

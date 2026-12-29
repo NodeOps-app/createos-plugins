@@ -54,7 +54,7 @@ const { folder } = await t[p + "send"]({ machine, files: [".env"] }); // this re
 const { exitCode, output } = await t[p + "run"]({ machine, folder, command: "bun install && bun test" });
 await t[p + "bring"]({ machine, from: folder }); // its new commits, here
 await t.pi__things__workspace__remove({ thing: machine }); // when done with it
-A subagent works there with location: { machine, folder } in spawn: tell it to commit; then bring. Commit here before you send what you will bring back. A sandbox has no git hooks of yours and no logins but what you send (~/ paths too). Its tools may be other versions than the repository pins (packageManager, .tool-versions): install those first, or tests may fail there only. Open a port to the web only when the person asks to see the app or the task can't go on without it: anyone with the address gets in, to every port of that sandbox. Then work there, open the port as a public forward, and close it when it has served.`;
+A subagent works there with location: { machine, folder } in spawn: tell it to commit; then bring. Commit here before you send what you will bring back. A sandbox has no git hooks of yours and no logins but what you send (~/ paths too). Its tools may be other versions than the repository pins (packageManager, .tool-versions): install those first, or tests may fail there only. Open a port to the web only when the person asks to see the app or the task can't go on without it: anyone with the address gets in, to every port of that sandbox. Then work there, serve plain HTTP on the port, open it as a public forward (a new address can take 30 seconds), and close it when it has served. Commit and bring as you go: a sandbox ends after 24 hours, and maintenance at CreateOS can cut a command off.`;
 
 type Tools = HeldThing<typeof SandboxTools>;
 type Machines = readonly HeldThing<typeof SandboxMachine>[];
@@ -130,7 +130,7 @@ export function sandboxTools(reach: Reach): readonly HarnessTool[] {
     defineTool({
       name: tool("pause"),
       description:
-        "Pause a sandbox you need later: its files and memory stay, its programs stand still, a command running there is cut off. The next use starts it again. It still counts and still ends at its time.",
+        "Pause a sandbox you need later: its files and memory stay, its programs stand still, a command running there is cut off. The next use starts it again, a request to its public port too. It still counts and still ends at its time.",
       parameters: obj({ machine: MACHINE }),
       structuredOutputSchema: obj({}),
       replay: "safe",
@@ -179,7 +179,7 @@ export function sandboxTools(reach: Reach): readonly HarnessTool[] {
     }),
     defineTool({
       name: tool("run"),
-      description: `Run a bash command in a sandbox and wait for it: { exitCode, output }. output is stdout and stderr together, its last ${KEEP / 1000} KB.`,
+      description: `Run a bash command in a sandbox and wait for it: { exitCode, output }. output is stdout and stderr together, its last ${KEEP / 1000} KB. "Killed" or 137: out of memory, so run less at once or make a sandbox of size 8x16.`,
       parameters: obj({
         machine: MACHINE,
         command: str({ min: 1 }),
@@ -203,7 +203,13 @@ export function sandboxTools(reach: Reach): readonly HarnessTool[] {
           },
           context,
         );
-        if (!ran.ok) throw ran.error;
+        if (!ran.ok) {
+          const { message } = ran.error;
+          if (!/connection|pi-env/i.test(message)) throw ran.error;
+          throw new Error(
+            `${message}: the command may have run, or part of it. The sandbox is still there: look there before you run it again.`,
+          );
+        }
         const { exitCode } = ran.value;
         return answer(`${output}\nExit code ${exitCode}.`, { exitCode, output });
       },

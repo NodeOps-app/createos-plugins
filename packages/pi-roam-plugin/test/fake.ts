@@ -27,6 +27,10 @@ export type Fake = {
   live(): Box[];
   /** Whether a sandbox opened to the web is given an address. */
   addresses: boolean;
+  /** Creates to refuse, as when no host has room. */
+  noRoom: number;
+  /** Closes every connection to a sandbox. */
+  cut(): void;
   /** Whose key it is from now on. */
   signInAs(account: string): void;
   close(): void;
@@ -67,12 +71,13 @@ export async function fakeCreateOS(): Promise<Fake> {
           labels: Box["labels"];
           timeout_minutes?: number;
         };
+        if (fake.noRoom-- > 0) return answer(503, "no host has room");
         if (name.length > 22) return answer(400, `too long: ${name.length} characters (max 22)`);
         const box: Box = {
           id: `sb-${boxes.size + 1}`,
           name,
           labels,
-          status: "running",
+          status: "creating",
           web: false,
           home: realpathSync(mkdtempSync(join(tmpdir(), "fake-box-"))),
           ...(timeout_minutes === undefined
@@ -80,6 +85,7 @@ export async function fakeCreateOS(): Promise<Fake> {
             : { expires_at: new Date(Date.now() + timeout_minutes * 60_000).toISOString() }),
         };
         boxes.set(box.id, box);
+        setTimeout(() => box.status === "creating" && (box.status = "running"), 400);
         // Listed a moment after it is asked for, as the real one: the limit must hold meanwhile.
         return setTimeout(() => answer(201, view(box)), 50);
       }
@@ -87,8 +93,10 @@ export async function fakeCreateOS(): Promise<Fake> {
         const wanted = Object.entries(
           JSON.parse(url.searchParams.get("labels") ?? "{}") as Box["labels"],
         );
-        const data = [...boxes.values()].filter((box) =>
-          wanted.every(([key, value]) => box.labels[key] === value),
+        const data = [...boxes.values()].filter(
+          (box) =>
+            wanted.every(([key, value]) => box.labels[key] === value) &&
+            (url.searchParams.get("status") ?? box.status) === box.status,
         );
         // Slower than a create, and as it was when asked for: a count can miss one made meanwhile.
         const now = data.map(view);
@@ -142,6 +150,10 @@ export async function fakeCreateOS(): Promise<Fake> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   fake = {
     addresses: true,
+    noRoom: 0,
+    cut: () => {
+      for (const stream of streams) stream.destroy();
+    },
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     boxes,
     calls,

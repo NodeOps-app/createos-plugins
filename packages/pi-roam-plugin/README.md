@@ -54,7 +54,9 @@ installed there. Another Pi needs its own install.
 - **Your git hooks don't run there.** They run here, on your own commits.
 - **Nothing is on the web by default.** Agents are told to open a port only when you want to see the app. It is a
   public forward: anyone with the address gets in, to every port of that sandbox, until its last forward is closed.
-- **It never sleeps by itself**, however quiet it is: only `pause` pauses it.
+- **It doesn't sleep when it is quiet.** Only `pause` pauses it. CreateOS may move one to another host for maintenance: a
+  command running then is cut off, the files stay.
+- **30 GB of disk, and no swap.** Out of memory, Linux ends the biggest program (exit code 137), not the sandbox.
 - **A pause cuts off what runs there.** The next use starts the sandbox again. Its memory and storage are billed
   meanwhile.
 - The image needs `bash`; `socat` is installed when it is missing. Git submodules and LFS files are not sent.

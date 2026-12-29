@@ -113,7 +113,7 @@ export const CreateArgs = obj({
   image: opt(
     described(
       str({ min: 1, max: 200 }),
-      `${DEFAULT_IMAGE} by default (Ubuntu with git, Node, Bun, Python, Go, Rust, Docker); desktop:1 has a desktop and Chrome; or a template of the account.`,
+      `${DEFAULT_IMAGE} by default (Ubuntu with git, Node, Bun, Python, Go, Rust, Docker; no systemd: run \`docker info\` before anything but the docker command uses Docker); desktop:1 has a desktop and Chrome; or a template of the account.`,
     ),
   ),
 });
