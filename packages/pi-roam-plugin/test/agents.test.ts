@@ -175,6 +175,34 @@ return { quiet, publicUrl, page };`);
   await noneLeft();
 });
 
+it("closes a sandbox to the web again when it got no address", { skip: LIVE }, async () => {
+  fake!.addresses = false;
+  const { session } = await w.agent(`
+const { machine } = await t[p + "create"]({ size: "1x2" });
+await t.pi__sessions__session__configure({ location: { machine, folder: "/tmp" } });
+await t.pi__ports__forwards__open({ port: 3000, public: true }).catch(() => {});
+await t.pi__sessions__session__configure({ location: { machine: ${JSON.stringify(w.machine)}, folder: ${JSON.stringify(w.repo)} } });
+return 1;`);
+  fake!.addresses = true;
+  assert.ok(fake!.calls.some((call) => call.startsWith("PATCH")));
+  assert.deepEqual(
+    fake!.live().map((box) => box.web),
+    [false],
+  );
+  await remove(session);
+  await noneLeft();
+});
+
+it("destroys a sandbox whose labels were changed", { skip: LIVE }, async () => {
+  const { session } = await w.agent(`await t[p + "create"]({ size: "1x2" }); return 1;`);
+  for (const box of fake!.live()) box.labels = {};
+  await remove(session);
+  for (const end = Date.now() + 10_000; fake!.live().length > 0; ) {
+    assert.ok(Date.now() < end, "it was left running");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+});
+
 it("destroys a session's sandboxes with the session", async () => {
   const { session } = await w.agent(`await t[p + "create"]({ size: "1x2" }); return 1;`);
   assert.ok((await existing()) > before_);

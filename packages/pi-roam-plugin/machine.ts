@@ -97,6 +97,8 @@ export function serveKinds(host: FacetHost<PiRoamPrincipal>): void {
       const auth = await authOf(ctx);
       try {
         const account = await whoAmI(auth);
+        // Kept first: were this make cut off, `deleted` still knows whose account to look on.
+        await SandboxValue.start(thing, { ...NONE, size, image, account }, ctx);
         const { id, name, expires_at } = await createSandbox(auth, thing, input);
         const expires = expires_at === undefined ? null : Date.parse(expires_at);
         await SandboxValue.start(thing, { id, name, size, image, account, expires }, ctx);
@@ -109,10 +111,10 @@ export function serveKinds(host: FacetHost<PiRoamPrincipal>): void {
       await (await ctx.get(SandboxChannels, {})).forget({ machine: thing }, ctx);
       // Signed out, or in to another account, it can't be destroyed: this throws, and Pi tries again until it can.
       const auth = await authOf(ctx);
-      const { account } = (await ctx.get(SandboxFacts, { machine: thing })).sandbox.value;
+      const { account, id } = (await ctx.get(SandboxFacts, { machine: thing })).sandbox.value;
       if (account !== "" && account !== (await whoAmI(auth)))
         throw sandboxError(messages.message("otherAccount"), account);
-      await destroySandbox(auth, thing);
+      await destroySandbox(auth, thing, id);
     },
   });
 

@@ -157,11 +157,13 @@ export function serveAccount(host: FacetHost<PiRoamPrincipal>): void {
         if (credential.kind === "token") return { header: "X-Api-Key", token: credential.token };
         if (credential.expiresAt === 0 || credential.expiresAt - Date.now() > REFRESH_AHEAD_MS)
           return { header: "X-Access-Token", token: credential.accessToken };
+        // Refused before: asking again changes nothing until an owner signs in.
+        if (row.problem !== "") throw sandboxError(messages.message("signInAgain"), "");
         let next: OAuthCredential;
         try {
           next = await refresh(credential);
         } catch (error) {
-          if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+          if (error instanceof ApiError && (error.status === 400 || error.status === 401)) {
             await report({ message: messages.message("signInAgain"), details: "" }, context);
             throw sandboxError(messages.message("signInAgain"), "");
           }

@@ -118,14 +118,15 @@ export type Remote = {
 const OVER: ReadonlySet<string> = new Set(["destroyed", "destroying", "failed"]);
 
 /** The account's sandboxes made by a Pi that still exist, by the thing each is for. */
-export async function sandboxesOf(
-  auth: Auth,
-  thing?: string,
-): Promise<ReadonlyMap<string, Remote>> {
-  const labels = JSON.stringify(
-    thing === undefined ? { [PI_LABEL]: "1" } : { [THING_LABEL]: thing },
-  );
-  const live = new Map<string, Remote>();
+export async function sandboxesOf(auth: Auth): Promise<ReadonlyMap<string, Remote>> {
+  const live = await labelled(auth, { [PI_LABEL]: "1" });
+  return new Map(live.map((one) => [one.labels?.[THING_LABEL] ?? one.id, one]));
+}
+
+/** The account's sandboxes with `wanted` as labels that still exist. */
+async function labelled(auth: Auth, wanted: Record<string, string>): Promise<readonly Remote[]> {
+  const labels = JSON.stringify(wanted);
+  const live: Remote[] = [];
   // Gone ones are listed too, so every page is read.
   for (let offset = 0; ; offset += 200) {
     const { data } = await call<{ data: Remote[] | null }>(
@@ -133,8 +134,7 @@ export async function sandboxesOf(
       "GET",
       `/sandboxes?limit=200&offset=${offset}&labels=${encodeURIComponent(labels)}`,
     );
-    for (const one of data ?? [])
-      if (!OVER.has(one.status)) live.set(one.labels?.[THING_LABEL] ?? one.id, one);
+    live.push(...(data ?? []).filter((one) => !OVER.has(one.status)));
     if ((data ?? []).length < 200) return live;
   }
 }
@@ -153,9 +153,11 @@ export async function createSandbox(
   input: SandboxInput,
 ): Promise<Remote> {
   const check = counting.then(async () => {
+    // Those starting before the list was asked for count too: one may be done, and missing in it, by the time it comes.
+    const before = [...starting];
     const live = await sandboxesOf(auth);
     if (live.has(thing)) return live.get(thing);
-    if (new Set([...live.keys(), ...starting]).size >= MAX_SANDBOXES)
+    if (new Set([...live.keys(), ...before]).size >= MAX_SANDBOXES)
       throw sandboxError(messages.message("full", String(MAX_SANDBOXES)), "");
     starting.add(thing);
     return undefined;
@@ -176,7 +178,7 @@ export async function createSandbox(
     if (error instanceof ApiError) throw error;
     // The answer was lost, not the sandbox: it is this thing's all the same.
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    const made = (await sandboxesOf(auth, thing)).get(thing);
+    const [made] = await labelled(auth, { [THING_LABEL]: thing });
     if (made === undefined) throw error;
     return made;
   } finally {
@@ -195,9 +197,10 @@ export function hostName(name: string, thing: string): string {
   return `${plain || "pi"}-${createHash("sha256").update(thing).digest("hex").slice(0, 8)}`;
 }
 
-/** Destroys every sandbox made for `thing`; one already gone is fine. */
-export async function destroySandbox(auth: Auth, thing: string): Promise<void> {
-  for (const { id } of (await sandboxesOf(auth, thing)).values())
+/** Destroys sandbox `known` (`""`: its make was cut off) and every other made for `thing`; one already gone is fine. */
+export async function destroySandbox(auth: Auth, thing: string, known: string): Promise<void> {
+  const found = await labelled(auth, { [THING_LABEL]: thing });
+  for (const id of new Set([...(known === "" ? [] : [known]), ...found.map((one) => one.id)]))
     await call(auth, "DELETE", `/sandboxes/${id}`).catch((error: unknown) => {
       if (!(error instanceof ApiError && error.status === 404)) throw error;
     });
@@ -234,14 +237,21 @@ export async function closeToWeb(auth: Auth, id: string): Promise<void> {
 
 /** Sandbox `id` running: resumed when paused, waited for while it changes. */
 async function awake(auth: Auth, id: string, signal: AbortSignal): Promise<void> {
+  let why = "";
+  let failed = 0;
   for (const end = Date.now() + 60_000; ; ) {
     const { status } = await call<Remote>(auth, "GET", `/sandboxes/${id}`, undefined, signal);
     if (status === "running") return;
     if (OVER.has(status)) throw new ApiError(404, `the sandbox is ${status}`);
     // Another caller may have resumed it meanwhile: the next look decides.
-    if (status === "paused")
-      await call(auth, "POST", `/sandboxes/${id}/resume`, {}, signal).catch(() => undefined);
-    if (Date.now() > end) throw new ApiError(504, `the sandbox is still ${status}`);
+    // One that failed to start may be tried again, on another host.
+    if (status === "error" && ++failed > 3)
+      throw new ApiError(502, `the sandbox doesn't start again ${why}`);
+    if (status === "paused" || status === "error")
+      await call(auth, "POST", `/sandboxes/${id}/resume`, {}, signal).catch((error: unknown) => {
+        why = String(error);
+      });
+    if (Date.now() > end) throw new ApiError(504, `the sandbox is still ${status} ${why}`);
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
 }
@@ -324,6 +334,9 @@ function forgetReady(id: string): void {
   ready.delete(id);
 }
 
+/** The longest the tunnel may take to open. */
+const TUNNEL_MS = 20_000;
+
 /** A raw TCP stream to the sandbox's pi-env port. */
 function tunnel(
   auth: Auth,
@@ -342,7 +355,16 @@ function tunnel(
       },
       signal,
     });
-    request.on("upgrade", (_response, socket: Socket, head) => resolve({ socket, head }));
+    // Only until it answers: the stream itself may be silent for long.
+    const late = setTimeout(
+      () => request.destroy(new ApiError(504, "opening the tunnel: no answer")),
+      TUNNEL_MS,
+    );
+    request.on("close", () => clearTimeout(late));
+    request.on("upgrade", (_response, socket: Socket, head) => {
+      clearTimeout(late);
+      resolve({ socket, head });
+    });
     request.on("response", (response) => {
       response.resume();
       reject(

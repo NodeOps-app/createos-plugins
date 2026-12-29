@@ -37,8 +37,8 @@ function got<T>(result: { ok: true; value: T } | { ok: false; error: Error }): T
   return result.value;
 }
 
-/** File `from` on `a` as file `to` on `b`, and gone from `a`. */
-async function move(
+/** File `from` on `a` as file `to` on `b`. */
+async function copy(
   a: ExecutionEnv,
   from: string,
   b: ExecutionEnv,
@@ -47,7 +47,6 @@ async function move(
 ): Promise<void> {
   // shortcut: the whole file in memory; read and write it in pieces once repositories of several GB are sent.
   const bytes = got(await a.readBinaryFile(from, context));
-  await a.remove(from, { force: true }, context);
   got(await b.writeFile(to, bytes, context));
 }
 
@@ -80,32 +79,40 @@ echo "$dir"; basename "$PWD"; git symbolic-ref -q --short HEAD || echo work; ech
 (git config user.name || echo pi) | head -1; (git config user.email || echo pi@localhost) | head -1
 for one in here main home; do [ ! -f "$dir/$one" ] || echo $one; done`;
 
-/** bash: the tree of a repository's files as they are, its index left alone. */
-const FILES = `
+/** bash: `unsaved`, whether a sandbox's copy has work that is neither in its last commit nor what was sent. */
+const UNSAVED = `
 files() { # the files as they are, as a tree, the real index untouched
   local index; index=$(mktemp); cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
   GIT_INDEX_FILE=$index git add -A; GIT_INDEX_FILE=$index git write-tree; rm -f "$index"; }
+unsaved() { # what is staged counts too: the files may be back as they were
+  local tree staged known; tree=$(files); staged=$(git write-tree)
+  known=" $(git rev-parse 'HEAD^{tree}') $(git rev-parse -q --verify 'refs/pi/work^{tree}' || true) "
+  case $known in *" $tree "*) ;; *) return 0 ;; esac
+  case "$known$tree " in *" $staged "*) return 1 ;; *) return 0 ;; esac; }
 `;
 
-const UNPACK = `${FILES}
-to=$1; dir=$2; branch=$3; head=$4; mkdir -p "$to"; cd "$to"
+const UNPACK = `${UNSAVED}
+to=$1; dir=$2; branch=$3; head=$4; trap 'rm -rf "$dir"' EXIT; mkdir -p "$to"; cd "$to"
+# Pi puts files over those of a copy it knows, or in an empty folder.
+if ! git rev-parse -q --verify HEAD >/dev/null 2>&1 && [ -n "$(ls -A | grep -vx .git || true)" ]; then
+  echo "$to in the sandbox has files of its own: send to another folder" >&2; exit 1; fi
 [ -d .git ] || git init -q
 git config user.name "$5"; git config user.email "$6"
-if old=$(git rev-parse -q --verify HEAD); then
-  tree=$(files)
-  same() { [ "$tree" = "$(git rev-parse -q --verify "$1^{tree}")" ]; }
-  if ! same HEAD && ! same refs/pi/work; then echo "$to in the sandbox has uncommitted changes: commit them there and bring them here first, or send to another folder" >&2; exit 1; fi
-fi
-git fetch -q "$dir/code" "+refs/pi-sandbox/*:refs/pi/new/*"
-new=$(git for-each-ref --format='%(refname)' refs/pi/new | head -1)
-if [ -n "\${old:-}" ] && [ "$old" != "$(git rev-parse -q --verify refs/pi/head)" ] && ! git merge-base --is-ancestor "$old" "$head"; then
-  git update-ref -d "$new"; echo "$to in the sandbox has commits you don't have: bring them here first, or send to another folder" >&2; exit 1; fi
+if git rev-parse -q --verify HEAD >/dev/null && unsaved; then
+  echo "$to in the sandbox has uncommitted changes: commit them there and bring them here first, or send to another folder" >&2; exit 1; fi
+# A name of its own: an interrupted send may have left one.
+got=refs/pi/new-$$-$RANDOM; git fetch -q --no-tags --no-write-fetch-head "$dir/code" "+refs/pi-sandbox/*:$got/*"
+new=$(git for-each-ref --format='%(refname)' "$got")
+# Neither the commit checked out nor the branch about to move may have commits only the sandbox has.
+for old in $(git rev-parse -q --verify HEAD || true) $(git rev-parse -q --verify "refs/heads/$branch" || true); do
+  if [ "$old" != "$(git rev-parse -q --verify refs/pi/head)" ] && ! git merge-base --is-ancestor "$old" "$head"; then
+    git update-ref -d "$new"; echo "$to in the sandbox has commits you don't have: bring them here first, or send to another folder" >&2; exit 1; fi; done
 git add -A; git read-tree -u --reset "$new"
 git update-ref refs/pi/work "$new"; git update-ref -d "$new"; git update-ref refs/pi/head "$head"
 git update-ref "refs/heads/$branch" "$head"; git symbolic-ref HEAD "refs/heads/$branch"; git reset -q
 for one in here main; do [ ! -f "$dir/$one" ] || tar -xzf "$dir/$one" --no-same-owner; done
 [ ! -f "$dir/home" ] || tar -xzf "$dir/home" --no-same-owner -C "$HOME"
-rm -rf "$dir"; pwd`;
+pwd`;
 
 /** Puts the repository of `folder` on `here`, and `files` git ignores, in `to` on `there`; the folder there. */
 export async function send(
@@ -133,11 +140,18 @@ export async function send(
   ).split("\n");
   const packed = await bash(here, PACK, [args.folder, args.name, known, ...args.files], context);
   const [dir, , branch, head, author, email, ...more] = packed.split("\n") as [string, ...string[]];
-  const inbox = await bash(there, "mktemp -d", [], context);
-  await Promise.all(
-    ["code", ...more].map((one) => move(here, `${dir}/${one}`, there, `${inbox}/${one}`, context)),
-  );
-  await here.remove(dir, { recursive: true, force: true }, context);
+  let inbox: string;
+  try {
+    inbox = await bash(there, "mktemp -d", [], context);
+    await Promise.all(
+      ["code", ...more].map((one) =>
+        copy(here, `${dir}/${one}`, there, `${inbox}/${one}`, context),
+      ),
+    );
+  } finally {
+    // The named files are in it: secrets too.
+    await here.remove(dir, { recursive: true, force: true }, context);
+  }
   const folder = await bash(
     there,
     UNPACK,
@@ -147,20 +161,26 @@ export async function send(
   return { folder };
 }
 
-const COLLECT = `${FILES}
-cd "$1"; sent=$(git rev-parse --verify refs/pi/head); head=$(git rev-parse HEAD); tree=$(files)
-if [ "$tree" != "$(git rev-parse "$head^{tree}")" ] && [ "$tree" != "$(git rev-parse 'refs/pi/work^{tree}')" ]; then
-  echo "$1 in the sandbox has uncommitted changes: commit them there first" >&2; git status --short | head -20 >&2; exit 1; fi
+const COLLECT = `${UNSAVED}
+cd "$1"; sent=$(git rev-parse --verify refs/pi/head); head=$(git rev-parse HEAD)
+if unsaved; then echo "$1 in the sandbox has uncommitted changes: commit them there first" >&2; git status --short | head -20 >&2; exit 1; fi
 [ "$head" != "$sent" ] || exit 0
 # A ref of its own: what is committed there meanwhile comes the next time.
 git update-ref refs/pi/out "$head"; dir=$(mktemp -d); git bundle create -q "$dir/code" refs/pi/head..refs/pi/out
 echo "$dir/code"; echo "$head"`;
 
 const ACCEPT = `
-cd "$1"; git fetch -q "$2" refs/pi/out; rm -rf "$(dirname "$2")"; new=$(git rev-parse FETCH_HEAD)
-count=$(git rev-list --count "HEAD..$new"); echo "$count"
-# Named by its commit, so it never replaces another's work.
-if ! why=$(git merge -q --ff-only "$new" 2>&1); then branch=sandbox/$3-$(git rev-parse --short "$new"); git branch -f "$branch" "$new"; echo "$branch"; echo "$why"; fi`;
+cd "$1"; ref=refs/pi-sandbox/in-$$-$RANDOM; trap 'rm -rf "$(dirname "$2")"; git update-ref -d "$ref"' EXIT
+# A ref of its own: others may be brought at the same moment, and FETCH_HEAD is one for all.
+git fetch -q --no-tags --no-write-fetch-head "$2" "refs/pi/out:$ref"; new=$(git rev-parse --verify "$ref")
+[ "$new" = "$4" ] || { echo "the sandbox sent another commit than it named: bring again" >&2; exit 1; }
+git rev-list --count "HEAD..$new"
+# On a branch named by its commit, so it never replaces another's work: when no branch is checked out, when the one that is
+# has commits of its own, or when a file here is in the way, an ignored one too.
+if git symbolic-ref -q HEAD >/dev/null; then why=$(git merge -q --ff-only --no-overwrite-ignore "$new" 2>&1) && exit 0; else why="No branch is checked out."; fi
+branch=sandbox/$3-$(git rev-parse --short "$new"); # One made before may have been worked on: it stays as it is when it has the commit.
+git branch "$branch" "$new" 2>/dev/null || git merge-base --is-ancestor "$new" "$branch" || { branch=$branch-$$; git branch "$branch" "$new"; }
+echo "$branch"; echo "$why"`;
 
 /** Brings the new commits of `from` on `there` to the repository of `folder` on `here`. */
 export async function bring(
@@ -172,15 +192,15 @@ export async function bring(
   const [bundle, head] = (await bash(there, COLLECT, [args.from], context)).split("\n");
   if (!bundle || !head) return { commits: 0, branch: null, why: "" };
   const dir = await bash(here, "mktemp -d", [], context);
-  await move(there, bundle, here, `${dir}/code`, context);
+  await copy(there, bundle, here, `${dir}/code`, context);
   const [count, branch = null, ...why] = (
-    await bash(here, ACCEPT, [args.folder, `${dir}/code`, args.name], context)
+    await bash(here, ACCEPT, [args.folder, `${dir}/code`, args.name, head], context)
   ).split("\n");
   // The next `send` then knows the sandbox's commits are here.
   await bash(
     there,
-    `cd "$1"; git update-ref refs/pi/head "$2"; git update-ref refs/pi/work "$2"`,
-    [args.from, head],
+    `cd "$1"; git update-ref refs/pi/head "$2"; git update-ref refs/pi/work "$2"; rm -rf "$(dirname "$3")"`,
+    [args.from, head, bundle],
     context,
   );
   return { commits: Number(count), branch, why: why.join("\n") };

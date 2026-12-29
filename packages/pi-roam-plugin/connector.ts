@@ -50,8 +50,13 @@ async function connectMachine(
   const holder = { kind: "server" } as const;
   const connection = new Connection({
     // A later start (after a drop) opens its channel long after this call: under no caller's context.
-    transport: async (token, events) =>
-      relayed(await channels.target({ machine, holder }, BACKGROUND_CONTEXT), token, events),
+    transport: async (token, events, signal) =>
+      relayed(
+        await channels.target({ machine, holder }, BACKGROUND_CONTEXT),
+        token,
+        events,
+        signal,
+      ),
   });
   const env = new RemoteExecutionEnv({ connection, id: filesOf(machine), cwd: ROOT });
   let platform: MachinePlatform;

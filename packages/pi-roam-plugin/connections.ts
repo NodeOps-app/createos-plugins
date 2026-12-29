@@ -138,7 +138,7 @@ export class MachineConnections {
       return kept;
     if (kept !== undefined) closeKept(kept);
     const connection = new this.#connecting.Connection({
-      transport: (token, events) => relayed(target, token, events),
+      transport: (token, events, signal) => relayed(target, token, events, signal),
     });
     const next = { target, connection, http: this.#connecting.connectionFetch(connection) };
     this.#kept.set(machine, next);

@@ -155,7 +155,7 @@ export function sandboxTools(reach: Reach): readonly HarnessTool[] {
         files: opt(
           described(
             arr(str()),
-            'Files or folders git ignores to copy too, from the repository\'s top (".env") or your home ("~/.npmrc").',
+            'Files or folders git ignores to copy too, from the repository\'s top (".env") or your home ("~/.npmrc"). They replace the ones there.',
           ),
         ),
       }),

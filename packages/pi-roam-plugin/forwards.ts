@@ -22,7 +22,7 @@ import { closeToWeb, openToWeb } from "./api.ts";
 import { SandboxMachine, SandboxMachineId } from "./contract.ts";
 import { ForwardsValue } from "./machine.ts";
 import { messages } from "./messages.ts";
-import { Keeper, SandboxFacts } from "./own.ts";
+import { type Auth, Keeper, SandboxFacts } from "./own.ts";
 import { sandboxesPlugin } from "./plugin.ts";
 
 /** One machine's forwards, live. */
@@ -50,15 +50,45 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
       live.resolve(ctx);
       await untilAborted(ctx);
     });
-    const of = async (id: MachineId) => {
-      const ctx = await live.promise;
-      const machine = id as string as SandboxMachineId;
-      const auth = await (await ctx.get(Keeper, {})).auth({}, ctx);
-      const sandbox = (await ctx.get(SandboxFacts, { machine })).sandbox.value.id;
-      return { ctx, auth, sandbox, kept: await ctx.get(Forwards, { machine }) };
-    };
+    const keeper = self.get(Keeper, {});
     const keptOf = async (id: MachineId) =>
       (await live.promise).get(Forwards, { machine: id as string as SandboxMachineId });
+    const read = async (id: MachineId) => {
+      const kept = await keptOf(id);
+      try {
+        return kept.all.value;
+      } finally {
+        kept.release();
+      }
+    };
+    // One change at a time: closing the last forward closes the whole sandbox to the web, one being opened included.
+    let tail: Promise<unknown> = Promise.resolve();
+    /** Changes the forwards of `id` to what `fn` answers, once it did its part at CreateOS. */
+    const change = (
+      id: MachineId,
+      fn: (now: readonly Forward[], auth: Auth, sandbox: string) => Promise<Forward[]>,
+    ): Promise<void> => {
+      const run = tail.then(async () => {
+        const ctx = await live.promise;
+        const facts = await ctx.get(SandboxFacts, { machine: id as string as SandboxMachineId });
+        const kept = await keptOf(id);
+        try {
+          const auth = await keeper.auth({}, ctx);
+          const forwards = await fn(kept.all.value.forwards, auth, facts.sandbox.value.id);
+          await kept.set({ forwards }, ctx);
+        } catch (error) {
+          // It may be open to the web with nothing here that says so.
+          if (kept.all.value.forwards.length === 0)
+            await closeToWeb(await keeper.auth({}, ctx), facts.sandbox.value.id).catch(() => {});
+          throw error;
+        } finally {
+          facts.release();
+          kept.release();
+        }
+      });
+      tail = run.catch(() => undefined);
+      return run;
+    };
     const publicOnly = () =>
       invalid("args", "createos: a sandbox's address is public: open it with public: true", {
         message: messages.message("forwardPublic") as MessageData,
@@ -66,41 +96,42 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
     const carrier: ForwardCarrier = {
       kind: SandboxMachine.name,
       follow: async (machine, observer, context) => {
-        const watch = await (await keptOf(machine)).all.watch(context);
+        const kept = await keptOf(machine);
+        const watch = await kept.all.watch(context);
         watch.start(async (call, ctx) => observer.advance(call, ctx));
-        return { value: watch.value, detach: () => void watch.stop() };
+        return {
+          value: watch.value,
+          detach: () => {
+            void watch.stop();
+            kept.release();
+          },
+        };
       },
-      read: async (machine) => (await keptOf(machine)).all.value,
+      read,
       open: async (machine, { port, name = "", public: open, opened }) => {
         if (open !== true) throw publicOnly();
-        const { ctx, auth, sandbox, kept } = await of(machine);
-        const url = await openToWeb(auth, sandbox, port);
-        const forward: Forward = {
-          forward: `p${port}` as ForwardId,
-          port,
-          name,
-          public: true,
-          opened,
-          url,
-          publicUrl: url,
-        };
-        const others = kept.all.value.forwards.filter((one) => one.port !== port);
-        await kept.set({ forwards: [...others, forward].sort((a, b) => a.port - b.port) }, ctx);
+        let forward!: Forward;
+        await change(machine, async (now, auth, sandbox) => {
+          const url = await openToWeb(auth, sandbox, port);
+          const id = `p${port}` as ForwardId;
+          forward = { forward: id, port, name, public: true, opened, url, publicUrl: url };
+          return [...now.filter((one) => one.port !== port), forward].sort(
+            (a, b) => a.port - b.port,
+          );
+        });
         return forward;
       },
       setPublic: async (machine, request) => {
-        const now = (await keptOf(machine)).all.value.forwards.find(
-          (one) => one.forward === request.forward,
-        );
+        const now = (await read(machine)).forwards.find((one) => one.forward === request.forward);
         if (now === undefined || !request.public) throw publicOnly();
         return now;
       },
-      close: async (machine, forward) => {
-        const { ctx, auth, sandbox, kept } = await of(machine);
-        const rest = kept.all.value.forwards.filter((one) => one.forward !== forward);
-        if (rest.length === 0) await closeToWeb(auth, sandbox);
-        await kept.set({ forwards: rest }, ctx);
-      },
+      close: (machine, forward) =>
+        change(machine, async (now, auth, sandbox) => {
+          const rest = now.filter((one) => one.forward !== forward);
+          if (rest.length === 0) await closeToWeb(auth, sandbox);
+          return rest;
+        }),
     };
     self.contribute(ForwardCarriers, [carrier]);
   });

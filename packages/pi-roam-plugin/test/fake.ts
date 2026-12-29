@@ -25,6 +25,8 @@ export type Fake = {
   /** Every request, as `METHOD path`. */
   readonly calls: string[];
   live(): Box[];
+  /** Whether a sandbox opened to the web is given an address. */
+  addresses: boolean;
   /** Whose key it is from now on. */
   signInAs(account: string): void;
   close(): void;
@@ -36,11 +38,14 @@ export async function fakeCreateOS(): Promise<Fake> {
   const boxes = new Map<string, Box>();
   const calls: string[] = [];
   let account = "one";
+  let fake!: Fake;
   const streams = new Set<Duplex>();
   const live = () => [...boxes.values()].filter((box) => box.status !== "destroyed");
   const view = ({ home: _home, web, ...box }: Box) => ({
     ...box,
-    ...(web ? { ingress_url_template: `https://${box.id}-<port>.example.com` } : {}),
+    ...(web && fake.addresses
+      ? { ingress_url_template: `https://${box.id}-<port>.example.com` }
+      : {}),
   });
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -84,7 +89,9 @@ export async function fakeCreateOS(): Promise<Fake> {
         const data = [...boxes.values()].filter((box) =>
           wanted.every(([key, value]) => box.labels[key] === value),
         );
-        return answer(200, { data: data.map(view) });
+        // Slower than a create, and as it was when asked for: a count can miss one made meanwhile.
+        const now = data.map(view);
+        return setTimeout(() => answer(200, { data: now }), 100);
       }
       const [, , id = "", action = ""] = path.split("/");
       const box = boxes.get(id);
@@ -132,7 +139,8 @@ export async function fakeCreateOS(): Promise<Fake> {
     socket.on("error", () => {});
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return {
+  fake = {
+    addresses: true,
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     boxes,
     calls,
@@ -144,4 +152,5 @@ export async function fakeCreateOS(): Promise<Fake> {
       for (const { home } of boxes.values()) rmSync(home, { recursive: true, force: true });
     },
   };
+  return fake;
 }

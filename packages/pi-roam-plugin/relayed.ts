@@ -10,6 +10,7 @@ export function relayed(
   target: SandboxTarget,
   token: string,
   events: TransportEvents,
+  signal: AbortSignal,
 ): Promise<Transport> {
   return new Promise((resolve, reject) => {
     const socket = connect(target.socket);
@@ -21,6 +22,8 @@ export function relayed(
         socket.end();
       },
     };
+    // Its connection was closed while this opened.
+    signal.addEventListener("abort", () => open || socket.destroy(), { once: true });
     socket.on("connect", () => socket.write(`${target.ticket} ${token}\n`));
     socket.on("data", (chunk: Buffer) => {
       if (open) return events.data(chunk);
