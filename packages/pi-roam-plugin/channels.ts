@@ -49,6 +49,8 @@ export const SandboxChannels = sandboxesPlugin.local("channels", {
     forget: method(obj({ machine: SandboxMachineId })),
     /** When an agent last asked for machine `machine` (0: not in this server's life): each command and file does. */
     asked: method(obj({ machine: SandboxMachineId }), num()),
+    /** Notes that machine `machine` is used, otherwise than by asking for it. */
+    use: method(obj({ machine: SandboxMachineId })),
     /** Closes machine `machine`'s channels; its tickets stay. */
     close: method(obj({ machine: SandboxMachineId })),
   },
@@ -166,6 +168,10 @@ export function serveChannels(host: FacetHost<PiRoamPrincipal>): void {
         return relay.value.issue(ticket);
       },
       asked: async ({ machine }) => asked.get(machine) ?? 0,
+      use: async ({ machine }) => {
+        asked.set(machine, Date.now());
+        return null;
+      },
       close: async ({ machine }) => {
         for (const [key, ticket] of tickets) if (ticket.machine === machine) relay.value.close(key);
         return null;

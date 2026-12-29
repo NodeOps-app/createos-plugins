@@ -79,6 +79,19 @@ echo "$dir"; basename "$PWD"; git symbolic-ref -q --short HEAD || echo work; ech
 (git config user.name || echo pi) | head -1; (git config user.email || echo pi@localhost) | head -1
 for one in here main home; do [ ! -f "$dir/$one" ] || echo $one; done`;
 
+/**
+ * bash: the named files git ignores, as they were sent (`hash<tab>path`): `named list` notes those in the file `list`,
+ * `edited` tells whether one is different now, or gone.
+ */
+export const NAMED = `
+named() {
+  local at old; at=$(git rev-parse --git-path pi-named); old=$(cat "$at" 2>/dev/null || true)
+  { awk -F'\\t' 'NR==FNR { sent[$0]; next } NF > 1 && !($2 in sent)' "$1" - <<<"$old"
+    paste <(git hash-object --no-filters --stdin-paths <"$1") "$1"; } >"$at.new"; mv -f "$at.new" "$at"; }
+edited() { local at; at=$(git rev-parse --git-path pi-named); [ -e "$at" ] || return 1
+  [ "$(cut -f1 "$at")" != "$(cut -f2- "$at" | git hash-object --no-filters --stdin-paths 2>/dev/null)" ]; }
+`;
+
 /** bash: `unsaved`, whether a sandbox's copy has work that is neither in its last commit nor what was sent. */
 export const UNSAVED = `
 files() { # the files as they are, as a tree, the real index untouched; -p: git tells by its time what to look at again
@@ -91,7 +104,7 @@ unsaved() { # what is staged counts too: the files may be back as they were; and
   case "$known$tree " in *" $staged "*) return 1 ;; *) return 0 ;; esac; }
 `;
 
-const UNPACK = `${UNSAVED}
+const UNPACK = `${UNSAVED}${NAMED}
 to=$1; dir=$2; branch=$3; head=$4; got=refs/pi/new-$$-$RANDOM; new=
 trap 'rm -rf "$dir"; [ -z "$new" ] || git update-ref -d "$new"' EXIT
 refuse() { echo "$to in the sandbox has $1, or send to another folder" >&2; exit 1; }
@@ -122,7 +135,10 @@ git update-ref refs/pi/next "$new"; git add -A; git read-tree -u --reset "$new";
 git update-ref "refs/pi/have/$head" "$head"; git update-ref refs/pi/head "$head"
 # Only from the commit seen above: one made there meanwhile stays.
 git update-ref "refs/heads/$branch" "$head" "$tip"; git symbolic-ref HEAD "refs/heads/$branch"; git reset -q
-for one in here main; do [ ! -f "$dir/$one" ] || tar -xzf "$dir/$one" --no-same-owner; done
+for one in here main; do if [ -f "$dir/$one" ]; then
+  tar -xzf "$dir/$one" --no-same-owner
+  tar -tzf "$dir/$one" | while IFS= read -r at; do if [ -f "$at" ] && [ ! -L "$at" ]; then printf '%s\\n' "$at"; fi; done >"$dir/names"
+  if [ -s "$dir/names" ]; then named "$dir/names"; fi; fi; done
 [ ! -f "$dir/home" ] || tar -xzf "$dir/home" --no-same-owner -C "$HOME"
 git update-ref -d refs/pi/next
 pwd`;

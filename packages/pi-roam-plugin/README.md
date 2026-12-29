@@ -46,7 +46,8 @@ installed there. Another Pi needs its own install.
 - **A sandbox is temporary.** It is destroyed when you remove the machine in Pi, when you delete the session that made it,
   and after 24 hours at most if an agent made it. What wasn't brought back is lost, and `bring` takes commits only.
 - **Unused ones are cleaned up.** Pi removes an agent's sandbox when no command ran in it for an hour, it has no public
-  address, and its git repositories hold nothing that wasn't brought back. Files outside a repository don't count. One
+  address, and its git repositories hold nothing that wasn't brought back. An edited `.env` that was sent counts
+  too; other files that git ignores, or outside a repository, don't. One
   you made yourself stays.
 - **At most 20 at a time**, over all Pis of one CreateOS account. Your CreateOS plan may allow fewer.
 - **Secrets can be sent.** Ignored files such as `.env` go only when the agent names them, which it may do without asking.

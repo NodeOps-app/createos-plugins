@@ -16,7 +16,8 @@ import {
   sandboxesOf,
 } from "../api.ts";
 import { look, sweep } from "../sweep.ts";
-import { MAX_SANDBOXES } from "../contract.ts";
+import { SandboxChannels } from "../channels.ts";
+import { MAX_SANDBOXES, type SandboxMachineId } from "../contract.ts";
 import { type Fake, fakeCreateOS, KEY } from "./fake.ts";
 import { context, type World, world } from "./world.ts";
 
@@ -282,8 +283,17 @@ it("removes an agent's sandbox nobody uses, and no other", { skip: LIVE }, async
 const { machine } = await t[p + "create"]({ size: "1x2" });
 return (await t[p + "send"]({ machine })).folder;`);
   assert.deepEqual(await round(), [], "just used, whatever the look found");
-  fake!.look = "in use";
   await remove(used.session);
+  const opened = await w.agent(`return (await t[p + "create"]({ size: "1x2" })).machine;`);
+  // As opening a port does first.
+  await w.t.host.root(
+    async (ctx) =>
+      (await ctx.get(SandboxChannels, {})).use({ machine: opened.value as SandboxMachineId }, ctx),
+    context,
+  );
+  assert.deepEqual(await round(), [], "a port is being opened");
+  fake!.look = "in use";
+  await remove(opened.session);
   await noneLeft();
 });
 

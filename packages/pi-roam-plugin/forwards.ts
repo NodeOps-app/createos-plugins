@@ -19,6 +19,7 @@ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { Forward, type ForwardId, MachineForwards } from "@earendil-works/pi-roam/v1/ports";
 import { type ForwardCarrier, ForwardCarriers } from "@earendil-works/pi-roam/v1/server/ports";
 import { closeToWeb, openToWeb } from "./api.ts";
+import { SandboxChannels } from "./channels.ts";
 import { SandboxMachine, SandboxMachineId } from "./contract.ts";
 import { ForwardsValue } from "./machine.ts";
 import { messages } from "./messages.ts";
@@ -51,6 +52,7 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
       await untilAborted(ctx);
     });
     const keeper = self.get(Keeper, {});
+    const channels = self.get(SandboxChannels, {});
     const keptOf = async (id: MachineId) =>
       (await live.promise).get(Forwards, { machine: id as string as SandboxMachineId });
     const read = async (id: MachineId) => {
@@ -73,6 +75,8 @@ export function serveForwards(host: FacetHost<PiRoamPrincipal>): void {
     const change = <T>(id: MachineId, fn: (change: Change) => Promise<T>): Promise<T> => {
       const run = (tails.get(id) ?? Promise.resolve()).then(async () => {
         const ctx = await live.promise;
+        // So that it isn't removed as unused in this moment (`sweep.ts`).
+        await channels.use({ machine: id as string as SandboxMachineId }, ctx);
         const facts = await ctx.get(SandboxFacts, { machine: id as string as SandboxMachineId });
         const kept = await keptOf(id);
         try {

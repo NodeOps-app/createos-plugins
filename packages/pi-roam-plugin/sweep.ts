@@ -18,7 +18,7 @@ import { SandboxChannels } from "./channels.ts";
 import { SandboxMachine, type SandboxMachineId } from "./contract.ts";
 import { type Auth, Keeper } from "./own.ts";
 import { sandboxesPlugin } from "./plugin.ts";
-import { UNSAVED } from "./transfer.ts";
+import { NAMED, UNSAVED } from "./transfer.ts";
 
 const LOOK_MS = 5 * 60_000;
 const IDLE_SECONDS = 60 * 60;
@@ -28,7 +28,7 @@ const IDLE_SECONDS = 60 * 60;
  * still, but for this look, isn't used. A long quiet command is a child of its pi-env; one that was left running on its
  * own shows in the load, a container in its shim. Time is the machine's own, which no clock correction moves.
  */
-const LOOK = (idle: number) => `${UNSAVED}
+const LOOK = (idle: number) => `${UNSAVED}${NAMED}
 at=/opt/pi-roam/used; used=0; last=0; n=0
 count() { local key value; while read -r key value; do if [ "$key" = processes ]; then n=$value; fi; done </proc/stat; }
 count; trap 'count; echo "$used $n" >$at' EXIT; mkdir -p /opt/pi-roam
@@ -44,7 +44,7 @@ found=$(mktemp); find / -xdev \\( -name node_modules -o -path /proc -o -path /sy
 while IFS= read -r -d '' one; do
   # One without files of its own (x.git) can't be told.
   [ "\${one##*/}" = .git ] && cd "\${one%/.git}/" || keep "$one"
-  if unsaved; then keep "$PWD"; fi
+  if unsaved || edited; then keep "$PWD"; fi
   new=$(git rev-list -n 1 HEAD --branches --tags --not --remotes --glob='refs/pi/have/*') && stash=$(git stash list) && flags=$(git ls-files -v) || keep "$PWD"
   # Files git was told not to look at.
   hidden=$(grep -c '^[a-zS]' <<<"$flags")

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { bring, send } from "../transfer.ts";
+import { bring, NAMED, send } from "../transfer.ts";
 
 let top: string;
 let mine: Side;
@@ -244,4 +244,25 @@ it("leaves nothing here or there of a send or bring that failed, and no file it 
   mine.sh("git checkout -q --orphan none");
   await assert.rejects(brought());
   assert.deepEqual([readdirSync(mine.tmp), readdirSync(box.tmp)], [[], []]);
+});
+
+it("tells whether a named file git ignores was edited there", async () => {
+  mine.sh(
+    "mkdir local; echo 1 > local/one; echo 1 > '.env'; echo 'local/' >> .gitignore; git commit -qam more",
+  );
+  await sent([".env", "local"]);
+  const edited = () =>
+    execFileSync("bash", ["-c", `${NAMED}\nif edited; then echo yes; else echo no; fi`], {
+      cwd: join(box.home, "shop"),
+      encoding: "utf8",
+    }).trim();
+  assert.equal(edited(), "no");
+  box.sh("echo 2 > .env");
+  assert.equal(edited(), "yes");
+  await sent([".env"]);
+  assert.equal(edited(), "no", "sent again");
+  box.sh("echo 2 > local/one");
+  assert.equal(edited(), "yes", "one of an earlier send");
+  box.sh("echo 1 > local/one; rm .env");
+  assert.equal(edited(), "yes", "gone");
 });
