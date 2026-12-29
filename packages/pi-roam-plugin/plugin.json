@@ -1,0 +1,9 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "createos.sandboxes",
+  "version": "0.1.0",
+  "title": "CreateOS sandboxes",
+  "description": "Cloud Linux machines from CreateOS for your sessions, subagents and boards. Agents make their own, send code there, run it and bring commits back.",
+  "icon": "terminal",
+  "requires": ["pi.auth", "pi.secrets", "pi.ports"]
+}

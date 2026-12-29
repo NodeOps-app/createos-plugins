@@ -1,0 +1,397 @@
+// CreateOS on the server only (the credential never leaves it): its REST API, and a byte stream to `pi-env serve` in a
+// sandbox through the API's TCP tunnel. In the sandbox, socat listens on 127.0.0.1 and starts one pi-env per connection;
+// the first line of a connection is its token.
+
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Socket } from "node:net";
+import {
+  piEnvDaemons,
+  type Transport,
+  type TransportEvents,
+} from "@earendil-works/pi-roam/v1/server";
+import { DEFAULT_IMAGE, MAX_SANDBOXES, type SandboxInput } from "./contract.ts";
+import { messages } from "./messages.ts";
+import type { Auth } from "./own.ts";
+import { isSandboxError, sandboxError } from "./problems.ts";
+
+const baseURL = () =>
+  (process.env.CREATEOS_SANDBOX_URL ?? "https://api.sb.createos.sh").replace(/\/+$/, "");
+
+/** The port socat listens on in a sandbox, on its loopback. */
+const PORT = 7707;
+
+/** Every sandbox a Pi made, on any Pi of the account, and which thing it is for. */
+const PI_LABEL = "pi-roam";
+const THING_LABEL = "pi-roam-thing";
+
+/** A failed request: its HTTP status and CreateOS's words. */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** The API key this machine already has: `CREATEOS_API_KEY`, else the createos command's saved key. */
+export function localKey(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.CREATEOS_API_KEY?.trim()) return env.CREATEOS_API_KEY.trim();
+  try {
+    return readFileSync(join(homedir(), ".createos", ".token"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function call<T>(
+  auth: Auth,
+  method: string,
+  path: string,
+  body?: object | Uint8Array,
+  signal: AbortSignal = AbortSignal.timeout(60_000),
+): Promise<T> {
+  const raw = body instanceof Uint8Array;
+  const response = await fetch(`${baseURL()}/v1${path}`, {
+    method,
+    headers: {
+      [auth.header]: auth.token,
+      ...(body === undefined
+        ? {}
+        : { "Content-Type": raw ? "application/octet-stream" : "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: raw ? new Uint8Array(body) : JSON.stringify(body) }),
+    signal,
+  });
+  const text = await response.text();
+  const answer = parsed(text);
+  if (!response.ok) {
+    const said = answer?.data ?? answer?.message ?? text;
+    throw new ApiError(
+      response.status,
+      `${response.status} ${typeof said === "string" ? said : JSON.stringify(said)}`.slice(0, 500),
+    );
+  }
+  return answer?.data as T;
+}
+
+function parsed(text: string): { data?: unknown; message?: unknown } | undefined {
+  try {
+    return JSON.parse(text) as { data?: unknown; message?: unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A failure as people read it. */
+export function said(error: unknown, otherwise: "refused" | "connectFailed"): Error {
+  if (isSandboxError(error)) return error;
+  const text = error instanceof Error ? error.message : String(error);
+  const status = error instanceof ApiError ? error.status : 0;
+  return sandboxError(
+    messages.message(status === 401 ? "unauthorized" : status === 404 ? "gone" : otherwise),
+    text,
+  );
+}
+
+/** The account a credential is of; refused when CreateOS doesn't take it. */
+export async function whoAmI(auth: Auth): Promise<string> {
+  return (await call<{ user_id?: string }>(auth, "GET", "/whoami")).user_id ?? "";
+}
+
+/** A sandbox as the API has it. */
+export type Remote = {
+  readonly id: string;
+  readonly name: string;
+  readonly status: string;
+  readonly labels?: Readonly<Record<string, string>>;
+  readonly expires_at?: string;
+  readonly ingress_url_template?: string;
+};
+
+const OVER: ReadonlySet<string> = new Set(["destroyed", "destroying", "failed"]);
+
+/** The account's sandboxes made by a Pi that still exist, by the thing each is for. */
+export async function sandboxesOf(
+  auth: Auth,
+  thing?: string,
+): Promise<ReadonlyMap<string, Remote>> {
+  const labels = JSON.stringify(
+    thing === undefined ? { [PI_LABEL]: "1" } : { [THING_LABEL]: thing },
+  );
+  const live = new Map<string, Remote>();
+  // Gone ones are listed too, so every page is read.
+  for (let offset = 0; ; offset += 200) {
+    const { data } = await call<{ data: Remote[] | null }>(
+      auth,
+      "GET",
+      `/sandboxes?limit=200&offset=${offset}&labels=${encodeURIComponent(labels)}`,
+    );
+    for (const one of data ?? [])
+      if (!OVER.has(one.status)) live.set(one.labels?.[THING_LABEL] ?? one.id, one);
+    if ((data ?? []).length < 200) return live;
+  }
+}
+
+// The things whose create is under way and which the API may not list yet, and the last check of the count: one at a
+// time, so makes at the same moment can't pass the limit together.
+// shortcut: two Pis of one account making their last one in the same second may pass it by one; CreateOS's own limit for
+// the account still holds. Ask for one there per label once that matters.
+const starting = new Set<string>();
+let counting: Promise<unknown> = Promise.resolve();
+
+/** Makes `thing`'s sandbox, or answers the one an earlier try made. */
+export async function createSandbox(
+  auth: Auth,
+  thing: string,
+  input: SandboxInput,
+): Promise<Remote> {
+  const check = counting.then(async () => {
+    const live = await sandboxesOf(auth);
+    if (live.has(thing)) return live.get(thing);
+    if (new Set([...live.keys(), ...starting]).size >= MAX_SANDBOXES)
+      throw sandboxError(messages.message("full", String(MAX_SANDBOXES)), "");
+    starting.add(thing);
+    return undefined;
+  });
+  counting = check.catch(() => undefined);
+  const found = await check;
+  if (found !== undefined) return found;
+  const [vcpu, memory] = input.size.split("x");
+  try {
+    return await call<Remote>(auth, "POST", "/sandboxes", {
+      name: hostName(input.name, thing),
+      shape: `s-${vcpu}vcpu-${memory}gb`,
+      rootfs: input.image ?? DEFAULT_IMAGE,
+      labels: { [PI_LABEL]: "1", [THING_LABEL]: thing },
+      ...(input.hours === undefined ? {} : { timeout_minutes: input.hours * 60 }),
+    });
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    // The answer was lost, not the sandbox: it is this thing's all the same.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const made = (await sandboxesOf(auth, thing)).get(thing);
+    if (made === undefined) throw error;
+    return made;
+  } finally {
+    starting.delete(thing);
+  }
+}
+
+/** A name as CreateOS takes it (a DNS label, one per account): `name` with a piece of the thing's id. */
+export function hostName(name: string, thing: string): string {
+  const plain = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  return `${plain || "pi"}-${createHash("sha256").update(thing).digest("hex").slice(0, 8)}`;
+}
+
+/** Destroys every sandbox made for `thing`; one already gone is fine. */
+export async function destroySandbox(auth: Auth, thing: string): Promise<void> {
+  for (const { id } of (await sandboxesOf(auth, thing)).values())
+    await call(auth, "DELETE", `/sandboxes/${id}`).catch((error: unknown) => {
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    });
+}
+
+/** Pauses sandbox `id`: its memory and disk stay, its programs stand still. */
+export async function pauseSandbox(auth: Auth, id: string): Promise<void> {
+  const paused = call(auth, "POST", `/sandboxes/${id}/pause`, {});
+  // A connection asked for meanwhile waits for it, then starts the sandbox again.
+  const settled = paused.then(
+    () => {},
+    () => {},
+  );
+  pausing.set(id, settled);
+  ready.delete(id);
+  try {
+    await paused;
+  } finally {
+    if (pausing.get(id) === settled) pausing.delete(id);
+  }
+}
+
+/** The public address of `port` on sandbox `id`; opens the sandbox to the web. */
+export async function openToWeb(auth: Auth, id: string, port: number): Promise<string> {
+  const now = await call<Remote>(auth, "PATCH", `/sandboxes/${id}`, { ingress_enabled: true });
+  if (!now.ingress_url_template) throw new ApiError(502, "no public address for this sandbox");
+  return now.ingress_url_template.replace("<port>", String(port));
+}
+
+/** Closes sandbox `id` to the web, every port at once. */
+export async function closeToWeb(auth: Auth, id: string): Promise<void> {
+  await call(auth, "PATCH", `/sandboxes/${id}`, { ingress_enabled: false });
+}
+
+/** Sandbox `id` running: resumed when paused, waited for while it changes. */
+async function awake(auth: Auth, id: string, signal: AbortSignal): Promise<void> {
+  for (const end = Date.now() + 60_000; ; ) {
+    const { status } = await call<Remote>(auth, "GET", `/sandboxes/${id}`, undefined, signal);
+    if (status === "running") return;
+    if (OVER.has(status)) throw new ApiError(404, `the sandbox is ${status}`);
+    // Another caller may have resumed it meanwhile: the next look decides.
+    if (status === "paused")
+      await call(auth, "POST", `/sandboxes/${id}/resume`, {}, signal).catch(() => undefined);
+    if (Date.now() > end) throw new ApiError(504, `the sandbox is still ${status}`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+}
+
+/** The daemon for sandboxes (CreateOS runs x86-64 only), read once. */
+let daemon: Promise<{ bytes: Uint8Array; path: string }> | undefined;
+function daemonFile() {
+  daemon ??= (async () => {
+    const file = piEnvDaemons().for({ platform: "linux", arch: "x64" });
+    if (file === undefined) throw new Error("this Pi Roam has no pi-env for linux-x64");
+    const bytes = new Uint8Array(await readFile(file));
+    return {
+      bytes,
+      path: `/opt/pi-roam/pi-env-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}`,
+    };
+  })();
+  daemon.catch(() => (daemon = undefined));
+  return daemon;
+}
+
+/** `script` run by bash in sandbox `id`: its exit code and output. */
+async function bash(auth: Auth, id: string, script: string, signal: AbortSignal) {
+  const { result } = await call<{
+    result: { stdout?: string; stderr?: string; exit_code: number };
+  }>(auth, "POST", `/sandboxes/${id}/exec`, { cmd: "bash", args: ["-c", script] }, signal);
+  return { code: result.exit_code, text: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
+}
+
+/** Puts pi-env in sandbox `id` when it is missing, and starts it when nothing listens. */
+async function deploy(auth: Auth, id: string, signal: AbortSignal): Promise<void> {
+  const { bytes, path } = await daemonFile();
+  const up = `(: </dev/tcp/127.0.0.1/${PORT}) 2>/dev/null`;
+  // Run twice at once (two sessions), the second socat finds the port taken and ends: no harm.
+  const start = `${up} && exit 0
+[ -x ${path} ] || exit 3
+command -v socat >/dev/null || { apt-get install -y -qq socat || { apt-get update -qq && apt-get install -y -qq socat; }; } >/dev/null 2>&1
+command -v socat >/dev/null || { echo "socat is missing"; exit 1; }
+export HOME="\${HOME:-/root}"; cd "$HOME"
+printf '#!/bin/sh\\nread -r t; exec ${path} serve --token "$t"\\n' >/opt/pi-roam/serve && chmod 755 /opt/pi-roam/serve
+setsid nohup socat TCP-LISTEN:${PORT},bind=127.0.0.1,fork EXEC:/opt/pi-roam/serve </dev/null >/dev/null 2>&1 &
+for i in $(seq 50); do ${up} && exit 0; sleep 0.1; done; echo "pi-env does not listen"; exit 1`;
+  let ran = await bash(auth, id, start, signal);
+  if (ran.code === 3) {
+    const part = `${path}.${Math.random().toString(36).slice(2)}`;
+    await bash(auth, id, "mkdir -p /opt/pi-roam", signal);
+    await call(
+      auth,
+      "PUT",
+      `/sandboxes/${id}/files?path=${encodeURIComponent(part)}`,
+      bytes,
+      signal,
+    );
+    ran = await bash(auth, id, `chmod 755 ${part} && mv -f ${part} ${path}\n${start}`, signal);
+  }
+  if (ran.code !== 0) throw sandboxError(messages.message("deployFailed"), ran.text);
+}
+
+/** The sandboxes whose pi-env answered in this server's life: their next stream opens in one request. */
+const ready = new Map<string, Promise<void>>();
+/** The pauses under way. */
+const pausing = new Map<string, Promise<void>>();
+
+function prepared(auth: Auth, id: string): Promise<void> {
+  const known = ready.get(id);
+  if (known !== undefined) return known;
+  // Under a time limit of its own: several openings share it, and one that leaves must not end the others'.
+  const signal = AbortSignal.timeout(180_000);
+  const preparing = (async () => {
+    await pausing.get(id);
+    await awake(auth, id, signal);
+    await deploy(auth, id, signal);
+  })();
+  ready.set(id, preparing);
+  preparing.catch(() => ready.get(id) === preparing && ready.delete(id));
+  return preparing;
+}
+
+/** Forgets that sandbox `id` was ready. */
+function forgetReady(id: string): void {
+  ready.delete(id);
+}
+
+/** A raw TCP stream to the sandbox's pi-env port. */
+function tunnel(
+  auth: Auth,
+  id: string,
+  signal: AbortSignal,
+): Promise<{ socket: Socket; head: Buffer }> {
+  const url = new URL(`${baseURL()}/v1/sandboxes/${id}/tunnel/${PORT}`);
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === "http:" ? httpRequest : httpsRequest)(url, {
+      method: "POST",
+      headers: {
+        [auth.header]: auth.token,
+        Connection: "Upgrade",
+        Upgrade: "tcp-tunnel",
+        "Content-Length": 0,
+      },
+      signal,
+    });
+    request.on("upgrade", (_response, socket: Socket, head) => resolve({ socket, head }));
+    request.on("response", (response) => {
+      response.resume();
+      reject(
+        new ApiError(response.statusCode ?? 502, `opening the tunnel: ${response.statusCode}`),
+      );
+    });
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+/** A byte stream to `pi-env serve --token <token>` in sandbox `id`, which it wakes and sets up when needed. */
+export async function openSandboxChannel(
+  auth: Auth,
+  id: string,
+  token: string,
+  events: TransportEvents,
+  signal: AbortSignal,
+): Promise<Transport> {
+  let opened: { socket: Socket; head: Buffer };
+  try {
+    await prepared(auth, id);
+    // Paused, or its programs gone, since it was ready: set up once more.
+    opened = await tunnel(auth, id, signal).catch(async (error: unknown) => {
+      if (signal.aborted) throw error;
+      forgetReady(id);
+      await prepared(auth, id);
+      return tunnel(auth, id, signal);
+    });
+  } catch (error) {
+    throw said(error, "connectFailed");
+  }
+  const { socket, head } = opened;
+  let heard = false;
+  const data = (chunk: Uint8Array) => {
+    heard = true;
+    events.data(chunk);
+  };
+  socket.setNoDelay(true);
+  // Finds a connection a pause or a lost network left hanging.
+  socket.setKeepAlive(true, 15_000);
+  socket.on("data", data);
+  socket.on("error", () => socket.destroy());
+  socket.on("close", () => {
+    // Nothing answered: whatever listened there is gone.
+    if (!heard) forgetReady(id);
+    events.end("The connection to the sandbox closed");
+  });
+  if (head.length > 0) queueMicrotask(() => data(head));
+  socket.write(`${token}\n`);
+  return { write: (bytes) => void socket.write(bytes), close: () => void socket.destroy() };
+}
